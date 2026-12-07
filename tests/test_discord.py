@@ -29,12 +29,13 @@ TOKEN = "t" * 60
 
 # A stand-in for `t3 thread`: logs every call, answers like T3 0.1.x (a warning line, then one JSON line).
 STUB = r'''#!/usr/bin/env python3
-import json, pathlib, sys
+import json, os, pathlib, sys
 home, args = pathlib.Path(__file__).parent, sys.argv[1:]
 verb, log = args[1], home / "t3.log"
 calls = json.loads(log.read_text()) if log.exists() else []
 calls.append({"argv": args, "stdin": sys.stdin.read() if verb in ("start", "send") else ""})
-log.write_text(json.dumps(calls))
+(home / "t3.log.new").write_text(json.dumps(calls))
+os.replace(home / "t3.log.new", log)   # the test reads the log while the bot keeps calling: never a half-written file
 if (home / "t3.fail").exists():
     print("No running T3 Code server uses this base dir", file=sys.stderr)
     sys.exit(1)
