@@ -20,7 +20,7 @@ itself: only the T3 threads it starts spend tokens.
 
 1. At discord.com/developers/applications create an application. Under **Bot**,
    reset and copy the token and turn **Public Bot** off. No privileged intent
-   is needed.
+   is needed; Message Content Intent is optional (see below).
 2. Under **OAuth2 → URL Generator** pick scope `bot` and the permissions View
    Channels, Send Messages, Read Message History and Add Reactions. Someone
    with Manage Server on the target server opens that URL.
@@ -104,6 +104,12 @@ A message that does not mention the bot, or comes from another channel, is
 ignored without a word. A sender who is not on the allowlist gets ⛔ and
 nothing else. A refusal to another bot is also only ⛔, so two bots cannot
 trade refusals forever.
+
+To point it at an earlier message, **reply** to that message and mention the
+bot in the reply: the replied-to text goes to the agent as context. Discord
+only hands that text over when **Message Content Intent** is on for the bot
+(Developer Portal → Bot); reconnect after turning it on (`grave discord mode
+off`, then back). Without it the agent is told the message could not be read.
 
 To continue a conversation, **reply** to one of the bot's messages (with the
 ping left on) or mention it in the reply. A fresh mention starts a fresh
