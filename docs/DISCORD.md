@@ -105,6 +105,12 @@ ignored without a word. A sender who is not on the allowlist gets ⛔ and
 nothing else. A refusal to another bot is also only ⛔, so two bots cannot
 trade refusals forever.
 
+An agent that stops to wait (for CI, for a background task) and continues
+later is still heard: for two hours after each answer, the final message of
+every later run in that thread is posted as another reply to the request. That
+includes a run you start by typing in the same thread in T3. A turn cut off by
+a restart of the remote is answered when the remote is back.
+
 To point it at an earlier message, **reply** to that message and mention the
 bot in the reply: the replied-to text goes to the agent as context. Discord
 only hands that text over when **Message Content Intent** is on for the bot
@@ -128,9 +134,11 @@ thread with fresh context.
 
 - No stop, steer or tool approval from Discord. The `t3 thread` CLI has none.
   A thread runs in the T3 project's permission mode; Full access is T3's default.
-- Only the run's last assistant message is posted.
-- After 45 minutes the bot stops following and posts the T3 link.
-- Each poll of a running turn is one `t3 thread show` call.
+- Only the last assistant message of each run is posted, not the steps between.
+- After 45 minutes the bot posts the T3 link and stops typing; the answer still
+  arrives when the run ends, if that is within two hours.
+- Each poll of a running turn is one `t3 thread show` call. A watched thread
+  costs one call a minute, between turns only, for at most twenty threads.
 
 ## The trade
 
@@ -169,8 +177,8 @@ Discord and that the bot can see each channel. It leaves one T3 thread titled
 | --- | --- |
 | `config/discord/discord.json` (0600) | The config above |
 | `config/secrets/discord-token` (0600) | The bot token; read at connect, never in a unit or child environment |
-| `config/discord/state.json` | Bot message to T3 thread map, turn counts |
-| `config/discord/audit.jsonl` | One line per request and decision: time, user, channel, message, thread, outcome. Never the text |
+| `config/discord/state.json` | Bot message to T3 thread map, turn counts, the threads still watched |
+| `config/discord/audit.jsonl` | One line per request, decision and relayed update: time, user, channel, message, thread, outcome. Never the text |
 | `config/discord/.status` | The loop's heartbeat, read by doctor |
 
 `gravedecay-discord.service` is installed by `raise.sh`, runs as the owner and
