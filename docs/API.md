@@ -142,7 +142,7 @@ currently assemble a Blob in the client and are limited to 64 MiB; use the
 destination directly for larger files. Local downloads retain browser streaming.
 
 Console actions advertised in `capabilities.operations.actions` use the durable
-operation protocol below. `doctor` and `digger-selftest` are the two an agent
+operation protocol below. `doctor`, `digger-selftest` and `discord-selftest` are the ones an agent
 uses to verify a change on a grave without a terminal. Other mutations are not automatically retried. Existing
 update/benchmark status can be queried after reconnect. An interrupted legacy
 stream does not cancel its server operation.

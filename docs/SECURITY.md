@@ -213,6 +213,34 @@ Tailscale for transport; it is not a repair for someone expecting full Connect.
 
 See [upstream remote-access documentation](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md).
 
+## Discord remote
+
+Off by default ([DISCORD.md](DISCORD.md)). When on, it is a second way in from
+outside the tailnet, and a wider one than T3 Connect's `publish`: a Discord
+message from an allowlisted sender starts an ordinary T3 thread as the owner.
+There is no tool policy and no separate identity, the two controls the Slack
+intake for diggers relies on. So:
+
+- An allowlisted Discord account is equal to the owner's Unix account. Its
+  takeover, or control of an allowlisted bot, is enough; evicting a lost
+  device from the tailnet does not close it. `grave discord mode off` does.
+- Discord sees and stores every prompt and reply.
+- The bot token sits in `config/secrets/discord-token` (0600). Any agent that
+  runs as the owner can read it. It cannot command the bot (requests are
+  matched on the sender's ID, which Discord sets), but it can read the bot's
+  channels and post as it. Rotate it on suspicion.
+- Only listed users in listed channels that mention the bot are heard. `ask`
+  mode takes the owner's button click, never text. Refusals to bots are a
+  reaction only. Turn caps bound a loop between bots.
+- Nothing listens; the firewall posture is unchanged. Single-owner mode only.
+- On a Mac hosted by the app it drives the T3 desktop app as your Mac user:
+  the whole HOME and every signed-in identity are in reach, which the Mac
+  default otherwise avoids. It stays off until you set it up.
+
+Doctor enforces the declared mode in both directions: `off` with a live
+connection fails, and so does `auto` or `ask` without one. The prompt lines
+about secrets and merging are instructions, not guardrails.
+
 ## The sudoers file
 
 Fresh installs offer a dedicated `grave` owner, a custom account, or the current

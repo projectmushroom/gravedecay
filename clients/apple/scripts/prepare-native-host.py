@@ -21,8 +21,10 @@ def prepare(destination):
     destination.mkdir(parents=True, exist_ok=True)
     for name in ('gravedecay.py', 'gravenet.py', 'benchmark.py', 'native_updates.py', 'operations.py', 'api_contract.py'):
         shutil.copy2(ROOT / 'dashboard' / name, destination / name)
-    for name in ('host.py', 'PYTHON-LICENSES.txt'):
+    for name in ('host.py', 'PYTHON-LICENSES.txt', 'discord'):
         shutil.copy2(ROOT / 'clients/apple/host' / name, destination / name)
+    for name in ('t3-discord.py', 'digger-slack.py'):   # the Discord remote and the WebSocket client it shares
+        shutil.copy2(ROOT / 'libexec' / name, destination / name)
     shutil.copytree(ROOT / 'dashboard/static', destination / 'static', dirs_exist_ok=True)
     shutil.copytree(ROOT / 'web/net', destination / 'net', dirs_exist_ok=True)
     cache = ROOT / 'clients/apple/build/python-cache'

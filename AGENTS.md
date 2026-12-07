@@ -74,6 +74,9 @@ are expected to solve yourself: package name differences (`docker` vs
   device, with no terminal: `scripts/grave-op.sh <box>.ts.net digger-selftest`
   (or `doctor`): it starts the durable operation, waits, prints the report
   and exits with its status.
+- If the Discord remote is set up (`docs/DISCORD.md`): `grave discord selftest`
+  exits 0 (one real T3 turn, plus the bot token against Discord). Remote
+  action: `discord-selftest`.
 
 ## 4. Secrets & MCP (optional, per integration)
 

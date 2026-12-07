@@ -132,6 +132,12 @@ to no provider or unit environment (doctor checks the unit). Backups follow
 the same rule as logins. `slack-logout` deletes the file; revoke the tokens in
 the Slack app settings as well.
 
+The Discord remote's bot token lives in `config/secrets/discord-token` (0600,
+no `.env` suffix, so no shell loads it). `grave discord token` reads it
+without echo or from stdin; the loop reads the file at connect and passes it
+to no unit or child environment. `grave discord logout` deletes it; reset it
+in the Developer Portal as well ([DISCORD.md](DISCORD.md)).
+
 ## Shared coding provider
 
 Multi-user v1 supports administrator-managed API-key authentication only:

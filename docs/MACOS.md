@@ -231,6 +231,10 @@ The first updater-enabled app needs one manual installation. Future releases
 publish a signed `appcast.xml` beside the DMG. The Mac doctor checks that the
 app updater is responding and reports the installed bundle version.
 
+The app's host also carries the Discord remote for T3 Code
+([DISCORD.md](DISCORD.md)): off until you set it up with the bundled
+`NativeHost/discord` command, it then drives the T3 Code desktop app.
+
 T3 and the web terminal are not installed or started
 by the standalone app; the classic `--agents` installation remains available
 when those local services are needed. Remote graves' existing T3 and Terminal

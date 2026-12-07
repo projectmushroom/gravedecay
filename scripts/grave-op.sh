@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run one durable operation on a grave over the tailnet and exit with its status.
-#   scripts/grave-op.sh <box>.<tailnet>.ts.net doctor|digger-selftest|...
+#   scripts/grave-op.sh <box>.<tailnet>.ts.net doctor|digger-selftest|discord-selftest|...
 # For agents verifying a change without a terminal: the caller's tailnet identity
 # must be the grave's owner (docs/API.md). Prints the operation's output.
 set -eu

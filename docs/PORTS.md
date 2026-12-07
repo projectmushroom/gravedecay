@@ -69,3 +69,7 @@ is documented in SECURITY.md.
 Audit: `sudo ss -tlnp` and `sudo docker ps --format '{{.Names}} {{.Ports}}'`;
 `grave preview list` for what's currently exposed, `grave agents jobs` for the
 job ports.
+
+The Discord remote (`grave discord`) adds **no listener** either: it dials
+Discord's gateway outbound and runs `t3 thread` locally. Its invariants live
+in `grave doctor`; the trust trade is in SECURITY.md.

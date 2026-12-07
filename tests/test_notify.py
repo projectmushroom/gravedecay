@@ -27,6 +27,7 @@ PLATFORM_UNITS = [
     "gravedecay-gamewatch",
     "gravedecay-keepalive",
     "gravedecay-selfheal",
+    "gravedecay-discord",
 ]
 
 
