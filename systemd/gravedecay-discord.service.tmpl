@@ -1,0 +1,30 @@
+[Unit]
+Description=gravedecay Discord remote for T3 Code (idle unless `grave discord mode auto|ask`)
+Documentation=https://github.com/projectmushroom/gravedecay/blob/master/docs/DISCORD.md
+# Installed by raise.sh in single-owner mode. Outbound only: it dials Discord's
+# gateway and runs `t3 thread` against the appliance's T3. It never listens.
+After=network-online.target t3code.service
+Wants=network-online.target
+# Page the human if this unit lands in failed state (silent no-op unless
+# notifications are configured -- see docs/NOTIFICATIONS.md).
+OnFailure=gravedecay-notify@%n.service
+
+[Service]
+Type=simple
+User=@USER@
+Environment=HOME=@HOME@
+Environment=GRAVE_ROOT=@GRAVE_ROOT@
+Environment=GRAVE_T3_BIN=@T3@
+Environment=PATH=@TOOLPATH@@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=@PYTHON@ -I @GRAVE_ROOT@/scripts/t3-discord.py serve
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+# Mild, like t3code.service: the t3 CLI it runs keeps T3's own state under
+# @GRAVE_ROOT@/agents and $HOME. The bot token is read from a 0600 file, never
+# from this unit's environment.
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

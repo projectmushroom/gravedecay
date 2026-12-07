@@ -137,7 +137,7 @@ class WebSocket:
     def _fill(self):
         chunk = self.sock.recv(65536)
         if not chunk:
-            raise ConnectionError("Slack closed the connection")
+            raise ConnectionError("the server closed the connection")   # Slack or Discord: the class serves both
         self.buffer += chunk
 
     def _frame(self):
@@ -183,6 +183,7 @@ class WebSocket:
             if opcode == 9:
                 self.send(10, payload)
             elif opcode == 8:
+                self.code = int.from_bytes(payload[:2], "big") if len(payload) >= 2 else None   # the Discord remote reads it
                 return None
             elif opcode in (1, 2):
                 message = [opcode, payload]

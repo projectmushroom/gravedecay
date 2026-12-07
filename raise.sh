@@ -683,6 +683,7 @@ install -m 755 "$REPO_DIR/libexec/agent-jobs.py" "$GRAVE_ROOT/scripts/agent-jobs
 install -m 644 "$REPO_DIR/libexec/providers.py" "$GRAVE_ROOT/scripts/providers.py"
 install -m 755 "$REPO_DIR/libexec/diggers.py" "$GRAVE_ROOT/scripts/diggers.py"
 install -m 644 "$REPO_DIR/libexec/digger-slack.py" "$GRAVE_ROOT/scripts/digger-slack.py"
+install -m 755 "$REPO_DIR/libexec/t3-discord.py" "$GRAVE_ROOT/scripts/t3-discord.py"
 install -m 755 "$REPO_DIR/dashboard/gateway.py" "$GRAVE_ROOT/scripts/gateway.py"
 install -m 755 "$REPO_DIR/libexec/t3-connect-diagnose.py" "$GRAVE_ROOT/scripts/t3-connect-diagnose.py"
 install -d -m 755 "$GRAVE_ROOT/scripts/dashboard-static"
@@ -964,6 +965,22 @@ while read -r unit _; do
   [[ "$unit" == gravedecay-digger*@*.service ]] && sudo systemctl try-restart "$unit"
 done < <(systemctl list-units --no-legend --plain --state=active 'gravedecay-digger*@*.service' 2>/dev/null || true)
 ok "digger unit templates installed (running diggers restarted)"
+
+# Discord remote for T3 Code (docs/DISCORD.md). Always running, idle and
+# disconnected until `grave discord mode auto|ask`. It drives the legacy
+# single-owner T3, so multi-user mode keeps it off.
+step "Discord remote"
+sed -e "s|@USER@|$RUN_USER|g" -e "s|@GRAVE_ROOT@|$GRAVE_ROOT|g" -e "s|@T3@|$T3_BIN|g" \
+    -e "s|@HOME@|$HOME_DIR|g" -e "s|@TOOLPATH@|$TOOLPATH|g" -e "s|@PYTHON@|$PYTHON_BIN|g" \
+    "$REPO_DIR/systemd/gravedecay-discord.service.tmpl" | install_unit gravedecay-discord.service
+sudo systemctl daemon-reload
+if [[ "${MULTI_USER:-0}" == 0 ]]; then
+  enable_restart gravedecay-discord >/dev/null 2>&1 || true
+  ok "Discord remote installed (off until: grave discord setup, token, mode auto)"
+else
+  sudo systemctl disable --now gravedecay-discord >/dev/null 2>&1 || true
+  skip "Discord remote disabled in multi-user mode"
+fi
 
 # -------------------------------------------------------------- 7. docker ----
 step "Docker stacks"

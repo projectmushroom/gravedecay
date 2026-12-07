@@ -1,0 +1,716 @@
+#!/usr/bin/env python3
+"""A Discord remote for T3 Code: one outbound gateway WebSocket, T3 driven through
+``t3 thread``. Stdlib only (docs/DISCORD.md).
+
+Nothing listens. An allowlisted sender @mentions the bot in a listed channel; the
+bot starts a T3 thread in that channel's project and posts the final answer as a
+reply. A reply to one of the bot's messages continues that thread. The bot calls
+no model itself: only the T3 threads it starts spend tokens.
+"""
+import getpass
+import importlib.util
+import json
+import os
+from pathlib import Path
+import queue
+import random
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+
+ROOT = Path(os.environ.get("GRAVE_ROOT", "/srv/dev"))
+STORE = ROOT / "config/discord"
+CONFIG, STATE, STATUS, AUDIT = STORE / "discord.json", STORE / "state.json", STORE / ".status", STORE / "audit.jsonl"
+TOKEN = ROOT / "config/secrets/discord-token"   # no .env suffix: the shell loader exports those; backups skip config/secrets
+BASE = ROOT / "agents/t3code"                   # never the default ~/.t3 profile (AGENTS.md)
+TEST = os.environ.get("GRAVE_DISCORD_TEST") == "1"
+API = (os.environ.get("GRAVE_DISCORD_API") if TEST else None) or "https://discord.com/api/v10"   # the test seam is test-only
+T3 = os.environ.get("GRAVE_T3_BIN") or "t3"   # the unit pins the binary raise.sh found
+TICK = float(os.environ.get("GRAVE_DISCORD_TICK", 8)) if TEST else 8   # typing lasts 10 s
+POLL = (TICK,) if TEST else (3, 5, 10, 15, 30)   # seconds between `t3 thread show` calls; the last repeats
+AGENT = "DiscordBot (https://github.com/projectmushroom/gravedecay, 1)"  # Discord rejects urllib's default
+INTENTS = 1 << 9          # GUILD_MESSAGES. A mention carries its text without the privileged Message Content intent.
+FATAL = (4004, 4010, 4011, 4012, 4013, 4014)   # bad token or intents: retrying only burns the IDENTIFY quota
+IDENTIFY_GAP = 90         # Discord resets the token after 1000 IDENTIFY a day (86.4 s apart)
+SNOWFLAKE = re.compile(r"\d{15,20}")
+REPO = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}")
+WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]=-]{0,63}")   # an argv word that can never read as a flag
+MODES = ("off", "auto", "ask")
+KEYS = {"mode", "owner", "users", "channels", "daily_turns", "thread_turns"}
+ACTIVE = ("preparing", "queued", "starting", "running", "waiting")
+QUEUE_LIMIT = 5
+TURN_LIMIT = 45 * 60      # then the bot stops following and points at T3
+ASK_EXPIRY = 3600
+CHUNK, CHUNKS = 1900, 4   # Discord caps a message at 2000 characters
+FRESH = 180               # seconds a heartbeat in .status counts as live
+STOP = threading.Event()
+
+
+class DiscordError(Exception):
+    pass
+
+
+class T3Error(Exception):
+    pass
+
+
+class Fatal(Exception):
+    pass
+
+
+def websocket():
+    """The RFC 6455 client the Slack channel already ships, on this process's own copy."""
+    spec = importlib.util.spec_from_file_location("grave_ws", Path(__file__).resolve().parent / "digger-slack.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.TEST = TEST                # ws:// only under the test guard
+    module.FRAME_LIMIT = 8 << 20      # a large server's payloads outgrow Slack's 1 MiB
+    return module
+
+
+# ---------------------------------------------------------------- files ----
+def write(path, text):
+    """0600, replaced whole: a reader never sees half a file."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(text)
+    os.replace(tmp, path)
+
+
+def read_json(path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def validate(value):
+    """Raise ValueError unless ``value`` is a complete config: deny by default, unknown keys refused."""
+    if not isinstance(value, dict) or set(value) != KEYS:
+        raise ValueError("must hold exactly " + ", ".join(sorted(KEYS)))
+    if value["mode"] not in MODES:
+        raise ValueError("mode must be one of: " + ", ".join(MODES))
+    if not isinstance(value["owner"], str) or not SNOWFLAKE.fullmatch(value["owner"]):
+        raise ValueError("owner must be one Discord user ID")
+    users = value["users"]
+    if not isinstance(users, list) or len(users) > 64 or len(set(map(str, users))) != len(users) \
+            or not all(isinstance(u, str) and SNOWFLAKE.fullmatch(u) for u in users):
+        raise ValueError("users must list at most 64 distinct Discord user IDs")
+    channels = value["channels"]
+    if not isinstance(channels, dict) or not 0 < len(channels) <= 32:
+        raise ValueError("channels must map 1 to 32 channel IDs to a project")
+    for cid, spot in channels.items():
+        if not SNOWFLAKE.fullmatch(cid) or not isinstance(spot, dict) or "project" not in spot \
+                or set(spot) - {"project", "mode", "provider", "model", "options"}:
+            raise ValueError(f"channel {cid}: needs project; may hold mode, provider, model, options")
+        if not isinstance(spot["project"], str) or not REPO.fullmatch(spot["project"]):
+            raise ValueError(f"channel {cid}: project must name a checkout under GRAVE_ROOT/repos")
+        if spot.get("mode", "auto") not in ("auto", "ask"):
+            raise ValueError(f"channel {cid}: mode must be auto or ask")
+        options = spot.get("options", [])
+        if ("provider" in spot) != ("model" in spot) or (options and "model" not in spot):
+            raise ValueError(f"channel {cid}: provider and model go together, and options need both")
+        if not isinstance(options, list) or len(options) > 8 or not all("=" in str(o) for o in options) or not all(
+                isinstance(w, str) and WORD.fullmatch(w) for w in (spot.get("provider", "x"), spot.get("model", "x"), *options)):
+            raise ValueError(f"channel {cid}: provider, model and id=value options must be plain words")
+    for key, high in (("daily_turns", 10000), ("thread_turns", 200)):
+        if type(value[key]) is not int or not 1 <= value[key] <= high:
+            raise ValueError(f"{key} must be an integer from 1 to {high}")
+    return value
+
+
+def load():
+    """The validated config, or None when the remote was never set up."""
+    if not CONFIG.exists():
+        return None
+    try:
+        return validate(json.loads(CONFIG.read_text()))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{CONFIG}: {error}") from None
+
+
+def chunks(text):
+    """At most CHUNKS messages of CHUNK characters, cut at a line break where one exists."""
+    out = []
+    while text and len(out) < CHUNKS:
+        cut = len(text) if len(text) <= CHUNK else (text.rfind("\n", CHUNK // 2, CHUNK) + 1 or CHUNK)
+        out.append(text[:cut].rstrip())
+        text = text[cut:].lstrip("\n")
+    if text:
+        out[-1] = out[-1][:CHUNK - 40] + "\n… cut here; the rest is in T3."
+    return [part for part in out if part]
+
+
+def midnight():
+    now = time.localtime()
+    return time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+# ------------------------------------------------------------------ bot ----
+class Bot:
+    def __init__(self):
+        self.ws = websocket()
+        self.config, self.token, self.stamp = None, "", None
+        self.state = read_json(STATE) or {}
+        for key, empty in (("threads", {}), ("messages", {}), ("turns", [])):
+            if not isinstance(self.state.get(key), type(empty)):
+                self.state[key] = empty
+        self.lock = threading.Lock()
+        self.jobs = queue.Queue(QUEUE_LIMIT)
+        self.seen, self.asked = deque(maxlen=512), {}
+        self.sock, self.bot_user, self.session, self.resume_url, self.seq = None, None, None, None, None
+        self.identified, self.health, self.status_at = 0, {"connected": False, "error": "starting"}, 0
+
+    def log(self, text):
+        print("discord: " + str(text)[:300], file=sys.stderr, flush=True)
+
+    # ---- config, state, status ----
+    def stamps(self):
+        return tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in (CONFIG, TOKEN))
+
+    def reload(self):
+        """True while the remote should be connected: valid config, mode on, token set."""
+        self.stamp = self.stamps()
+        try:
+            self.config = load()
+            self.token = TOKEN.read_text().strip() if TOKEN.exists() else ""
+        except (OSError, ValueError) as error:
+            self.config, self.health = None, {"connected": False, "error": str(error)[:200]}
+            return False
+        if not self.config or self.config["mode"] == "off":
+            self.health = {"connected": False, "error": None}
+            return False
+        if not self.token:
+            self.health = {"connected": False, "error": "no bot token: run grave discord token"}
+            return False
+        return True
+
+    def heartbeat(self, force=False):
+        if force or time.time() - self.status_at >= 20:
+            self.status_at = time.time()
+            write(STATUS, json.dumps(dict(self.health, heartbeat=self.status_at, pid=os.getpid(), queue=self.jobs.qsize(),
+                                          mode=(self.config or {}).get("mode", "off"))) + "\n")
+
+    def save(self):
+        with self.lock:
+            since = midnight()
+            self.state["turns"] = [at for at in self.state["turns"] if at >= since]
+            for key, keep in (("messages", 500), ("threads", 200)):   # dicts keep insertion order: oldest go first
+                while len(self.state[key]) > keep:
+                    self.state[key].pop(next(iter(self.state[key])))
+            write(STATE, json.dumps(self.state) + "\n")
+
+    def audit(self, request, outcome, thread=None):
+        """One line per request and decision. Never the message text."""
+        line = {"at": round(time.time(), 3), "user": request["user"], "channel": request["channel"],
+                "message": request["id"], "thread": thread or request.get("thread"), "outcome": outcome}
+        STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(AUDIT, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, (json.dumps(line) + "\n").encode())
+        finally:
+            os.close(fd)
+
+    # ---- Discord REST ----
+    def rest(self, method, path, body=None, label=None):
+        label = label or f"{method} {path.split('?')[0]}"   # an interaction path carries a token: callers pass a label
+        data = b"" if body is None and method != "GET" else None if body is None else json.dumps(body).encode()
+        for attempt in (0, 1):
+            request = urllib.request.Request(API + path, data=data, method=method, headers={
+                "Authorization": "Bot " + self.token, "User-Agent": AGENT, "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    raw = response.read(1 << 20)
+                    return json.loads(raw) if raw else {}
+            except urllib.error.HTTPError as error:
+                if error.code == 429 and not attempt:
+                    try:
+                        wait = float(json.loads(error.read(4096)).get("retry_after", 1))
+                    except (ValueError, AttributeError, TypeError):
+                        wait = 1
+                    time.sleep(min(wait, 10))
+                    continue
+                raise DiscordError(f"{label}: HTTP {error.code}") from None
+            except (OSError, ValueError) as error:
+                raise DiscordError(f"{label}: {str(error)[:200]}") from None
+
+    def quiet(self, *args, **kwargs):
+        """A reaction or typing hint that fails must never fail the turn."""
+        try:
+            return self.rest(*args, **kwargs)
+        except DiscordError as error:
+            self.log(error)
+
+    def post(self, request, text, extra=None):
+        """Reply to the request. Embeds off; only the asker (and names in ``extra``) are pinged."""
+        ids = []
+        for n, part in enumerate(chunks(text)):
+            body = {"content": part, "flags": 4, "allowed_mentions": {"parse": [], "replied_user": True},
+                    "message_reference": {"message_id": request["id"], "fail_if_not_exists": False}}
+            if extra and not n:
+                body.update(extra)
+            sent = self.quiet("POST", f"/channels/{request['channel']}/messages", body)
+            if sent and sent.get("id"):
+                ids.append(sent["id"])
+        return ids
+
+    def react(self, request, emoji):
+        self.quiet("PUT", f"/channels/{request['channel']}/messages/{request['id']}/reactions/"
+                          f"{urllib.parse.quote(emoji)}/@me")
+
+    def refuse(self, request, why, outcome="refused"):
+        """Always marked. Words only for a human: two bots trading refusals would never stop."""
+        self.audit(request, outcome)
+        self.react(request, "⛔")
+        if not request["bot"]:
+            self.post(request, "Not started: " + why)
+
+    # ---- gateway ----
+    def run(self):
+        delay = 1
+        while not STOP.is_set():
+            if not self.reload():
+                self.idle()
+                continue
+            try:
+                self.connect()
+                delay = 1
+            except Fatal as error:   # wait for a new token or config; a restart loop would burn the IDENTIFY quota
+                self.health = {"connected": False, "error": f"{error} — fix it, then: grave discord token"}
+                self.log(error)
+                self.idle()
+            except (OSError, ValueError, KeyError, TypeError, DiscordError, self.ws.SlackError) as error:
+                self.health = {"connected": False, "error": str(error)[:200]}
+                self.log(error)
+                self.heartbeat(force=True)
+                STOP.wait(delay)
+                delay = min(delay * 2, 60)
+
+    def idle(self):
+        """Disconnected until discord.json or the token changes."""
+        self.heartbeat(force=True)
+        while not STOP.is_set() and self.stamps() == self.stamp:
+            STOP.wait(1 if TEST else 5)
+            self.heartbeat()
+
+    def connect(self):
+        """One gateway connection: RESUME when a session is held, else IDENTIFY."""
+        if not self.session:
+            STOP.wait(0 if TEST else max(0, IDENTIFY_GAP - (time.time() - self.identified)))
+            self.identified, self.seq = time.time(), None
+        url = self.resume_url if self.session else self.rest("GET", "/gateway/bot")["url"]
+        sock = self.sock = self.ws.WebSocket(url.rstrip("/") + "/?v=10&encoding=json", timeout=60)
+        done = threading.Event()
+        try:
+            interval = json.loads(sock.recv())["d"]["heartbeat_interval"] / 1000
+            sock.sock.settimeout(interval * 2 + 5)   # two missed ACKs: a zombie connection
+
+            def beat():
+                wait = interval * random.random()
+                while not done.wait(wait) and not STOP.is_set():
+                    wait = interval
+                    try:
+                        sock.send(1, json.dumps({"op": 1, "d": self.seq}).encode())
+                    except OSError:
+                        return
+            threading.Thread(target=beat, name="heartbeat", daemon=True).start()
+            if self.session:
+                sock.send(1, json.dumps({"op": 6, "d": {"token": self.token, "session_id": self.session, "seq": self.seq}}).encode())
+            else:
+                sock.send(1, json.dumps({"op": 2, "d": {"token": self.token, "intents": INTENTS, "properties": {
+                    "os": "linux", "browser": "gravedecay", "device": "gravedecay"}}}).encode())
+            while not STOP.is_set():
+                text = sock.recv()
+                if text is None:
+                    code = getattr(sock, "code", None)
+                    if code in FATAL:
+                        self.session = None
+                        raise Fatal(f"Discord refused the connection (close code {code}: bad token or intents)")
+                    return
+                payload = json.loads(text)
+                op, data = payload.get("op"), payload.get("d")
+                if payload.get("s") is not None:
+                    self.seq = payload["s"]
+                if op == 0:
+                    kind = payload.get("t")
+                    if kind == "READY":
+                        self.bot_user, self.session = data["user"]["id"], data["session_id"]
+                        self.resume_url = data.get("resume_gateway_url") or url
+                    if kind in ("READY", "RESUMED"):
+                        self.health = {"connected": True, "error": None}
+                        self.heartbeat(force=True)
+                    try:
+                        if kind == "MESSAGE_CREATE":
+                            self.message(data)
+                        elif kind == "INTERACTION_CREATE":
+                            self.interaction(data)
+                    except Exception as error:   # one bad event never drops the connection
+                        self.log(f"{kind}: {error}")
+                elif op == 1:
+                    sock.send(1, json.dumps({"op": 1, "d": self.seq}).encode())
+                elif op == 7:
+                    return
+                elif op == 9:
+                    if not data:
+                        self.session = None
+                    STOP.wait(1 + 4 * random.random())
+                    return
+                self.heartbeat()
+                if self.stamps() != self.stamp:   # an allowlist edit applies in place; off or a new token reconnects
+                    token = self.token
+                    if not self.reload() or self.token != token:
+                        self.session = None
+                        sock.close()
+                        return
+        finally:
+            done.set()
+            self.sock = None
+            self.health = dict(self.health, connected=False)
+            try:
+                sock.sock.close()   # no close frame: a clean close would end a session we mean to resume
+            except OSError:
+                pass
+
+    # ---- intake ----
+    def message(self, data):
+        author, channel, mid = data.get("author") or {}, data.get("channel_id"), data.get("id")
+        uid, config = author.get("id"), self.config
+        spot = config["channels"].get(channel)
+        if not spot or not uid or uid == self.bot_user or mid in self.seen \
+                or not any(m.get("id") == self.bot_user for m in data.get("mentions") or []):
+            return   # another channel, or not addressed to the bot: say nothing
+        self.seen.append(mid)
+        name = "".join(c for c in str(author.get("global_name") or author.get("username") or uid) if c.isprintable())[:40]
+        ref = (data.get("message_reference") or {}).get("message_id")
+        request = {"id": mid, "channel": channel, "user": uid, "name": name, "bot": bool(author.get("bot")),
+                   "thread": self.state["messages"].get(ref) if ref else None, "at": time.time(),
+                   "text": re.sub(rf"<@!?{self.bot_user}>", "", data.get("content") or "").strip()}
+        if uid != config["owner"] and uid not in config["users"]:
+            self.audit(request, "denied")
+            return self.react(request, "⛔")
+        if not 0 < len(request["text"]) <= 8000:
+            return self.refuse(request, "mention me with a request of 1 to 8000 characters.")
+        since = midnight()
+        if sum(1 for at in self.state["turns"] if at >= since) >= config["daily_turns"]:
+            return self.refuse(request, f"today's {config['daily_turns']} turns are spent.", "budget")
+        turns = (self.state["threads"].get(request["thread"]) or {}).get("turns", 0)
+        if turns >= config["thread_turns"]:
+            return self.refuse(request, f"this conversation reached {config['thread_turns']} turns; mention me in a"
+                                        " new message to start a fresh one.", "budget")
+        if spot.get("mode", config["mode"]) == "ask" and uid != config["owner"]:
+            now = time.time()
+            self.asked = {k: v for k, v in self.asked.items() if now - v["at"] < ASK_EXPIRY}
+            self.asked[mid] = request
+            self.audit(request, "asked")
+            buttons = [{"type": 2, "style": style, "label": label, "custom_id": f"{action}:{mid}"}
+                       for style, label, action in ((3, "Approve", "approve"), (4, "Deny", "deny"))]
+            self.post(request, f"<@{config['owner']}> run this request from {name}?", {
+                "components": [{"type": 1, "components": buttons}],
+                "allowed_mentions": {"parse": [], "users": [config["owner"]], "replied_user": False}})
+            return
+        self.enqueue(request)
+
+    def enqueue(self, request):
+        try:
+            self.jobs.put_nowait(request)
+        except queue.Full:
+            return self.refuse(request, f"{QUEUE_LIMIT} requests are already waiting; try again later.")
+        self.react(request, "👀")
+
+    def interaction(self, data):
+        """An Approve / Deny click. Only the owner's click answers; Discord wants a reply within 3 s."""
+        if data.get("type") != 3:
+            return
+        action, _, mid = str((data.get("data") or {}).get("custom_id", "")).partition(":")
+        user = ((data.get("member") or {}).get("user") or data.get("user") or {}).get("id")
+        path, label = f"/interactions/{data['id']}/{data['token']}/callback", "POST interaction callback"
+        if user != self.config["owner"]:
+            return self.quiet("POST", path, {"type": 4, "data": {"content": "Only the owner can answer this.", "flags": 64}}, label)
+        request = self.asked.pop(mid, None)
+        if not request or action not in ("approve", "deny"):
+            return self.quiet("POST", path, {"type": 7, "data": {"content": "Expired; ask again.", "components": []}}, label)
+        self.quiet("POST", path, {"type": 7, "data": {
+            "content": "Approved." if action == "approve" else "Denied.", "components": []}}, label)
+        self.audit(request, "approved" if action == "approve" else "approval-denied")
+        if action == "approve":
+            self.enqueue(request)
+        else:
+            self.react(request, "⛔")
+
+    # ---- T3 ----
+    def t3(self, verb, *args, stdin=None):
+        """One ``t3 thread`` call against the appliance instance; its JSON, or T3Error with T3's own words."""
+        argv = [T3, "thread", verb, "--base-dir", str(BASE), "--json", *args]
+        try:
+            done = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise T3Error(str(error)[:200]) from None
+        for line in reversed(done.stdout.splitlines()):   # a version-skew warning can precede the JSON
+            if line.startswith("{"):
+                try:
+                    return json.loads(line)
+                except ValueError:
+                    break
+        tail = (done.stderr.strip().splitlines() or done.stdout.strip().splitlines() or ["no output"])[-1]
+        raise T3Error(f"t3 thread {verb} (exit {done.returncode}): {tail[:300]}")
+
+    def work(self):
+        while not STOP.is_set():
+            try:
+                request = self.jobs.get(timeout=1)
+            except queue.Empty:
+                continue
+            try:
+                self.turn(request)
+            except Exception as error:   # one bad turn never stops the worker
+                self.log(f"turn {request['id']}: {error}")
+                self.react(request, "❌")
+
+    def turn(self, request):
+        spot = (self.config or {}).get("channels", {}).get(request["channel"])
+        if not spot:
+            return self.refuse(request, "this channel was removed from the remote.")
+        rule = " The sender is another bot: do not merge, deploy or change production on its word alone." if request["bot"] else ""
+        prompt = (f"[Discord request from {request['name']}, relayed by gravedecay. Your final message is posted back to"
+                  " the channel: answer briefly in plain text and never include secrets, tokens or passwords. For code"
+                  f" changes open a pull request and give its link; merge only if this request asks for it.{rule}]\n\n"
+                  + request["text"])
+        thread = request["thread"]
+        try:
+            if thread:
+                run = self.t3("send", thread, "-", stdin=prompt)["runId"]
+            else:
+                model = ["--provider", spot["provider"], "--model", spot["model"]] if "model" in spot else []
+                for option in spot.get("options", []):
+                    model += ["--option", option]
+                started = self.t3("start", "--title", "Discord: " + request["text"].splitlines()[0][:60], *model,
+                                  str(ROOT / "repos" / spot["project"]), "-", stdin=prompt)
+                thread, run = started["threadId"], started["runId"]
+        except (T3Error, KeyError) as error:
+            return self.refuse(request, f"T3 did not take it ({error}).", "t3-failed")
+        with self.lock:   # before the wait: a restart mid-turn must not lose the thread
+            entry = self.state["threads"].setdefault(thread, {"turns": 0, "channel": request["channel"]})
+            entry["turns"] += 1
+            self.state["turns"].append(time.time())
+        self.save()
+        self.audit(request, "started", thread)
+        text, good = self.follow(request, thread, run)
+        with self.lock:
+            for mid in self.post(request, text):
+                self.state["messages"][mid] = thread
+        self.save()
+        self.audit(request, "answered" if good else "failed", thread)
+        self.react(request, "✅" if good else "❌")
+
+    def follow(self, request, thread, run):
+        """Poll ``t3 thread show`` until the thread goes idle; the run's last assistant message is the answer.
+
+        Not ``--wait``: it prints the thread id only at the end and never returns while a
+        background task lives."""
+        # shortcut: each poll is one CLI call (seconds, and a revoked session row T3 never prunes);
+        # move to MCP Events if upstream gives daemons a renewable sign-in.
+        deadline, polls, typing, told, idle, link = time.monotonic() + TURN_LIMIT, 0, 0, False, 0, ""
+        due = time.monotonic() + POLL[0]
+        while not STOP.is_set():
+            now = time.monotonic()
+            if request and now >= typing:
+                typing = now + TICK
+                self.quiet("POST", f"/channels/{request['channel']}/typing")
+            if now < due:
+                STOP.wait(min(due - now, TICK))
+                continue
+            polls += 1
+            due = now + POLL[min(polls, len(POLL) - 1)]
+            try:
+                shown = self.t3("show", "--messages", "20", thread)
+                state, messages = shown["thread"], shown.get("messages") or []
+            except (T3Error, KeyError) as error:   # T3 restarting: keep trying until the deadline
+                self.log(error)
+                state = None
+            if state:
+                link = state.get("link") or link
+                if state.get("pendingRequestCount") and not told and request:
+                    told = True
+                    self.post(request, "The agent is waiting for an answer. Open it in T3" + (f": {link}" if link else "."))
+                replies = [m.get("text", "") for m in messages if m.get("role") == "assistant" and m.get("text", "").strip()]
+                mine = [m.get("text", "") for m in messages
+                        if m.get("role") == "assistant" and m.get("runId") == run and m.get("text", "").strip()]
+                idle = idle + 1 if state.get("activeRunId") is None and state.get("status") not in ACTIVE else 0
+                if idle and (mine or idle >= 2):
+                    if state.get("status") in ("failed", "interrupted", "cancelled", "rolled_back"):
+                        return f"The run {state['status']}: {str(shown.get('error') or 'no error text')[:300]}", False
+                    return (mine or replies or ["The run finished without a reply."])[-1], True
+            if time.monotonic() > deadline:
+                return "Still running after 45 minutes. Follow it in T3" + (f": {link}" if link else "."), False
+        return "The remote stopped before the run finished. Follow it in T3" + (f": {link}" if link else "."), False
+
+    def serve(self):
+        def stop(*_):
+            STOP.set()
+            sock = self.sock
+            if sock:
+                try:
+                    sock.sock.shutdown(socket.SHUT_RDWR)   # unblock recv
+                except OSError:
+                    pass
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        threading.Thread(target=self.work, name="worker", daemon=True).start()
+        self.run()
+        self.health = {"connected": False, "error": "stopped"}
+        self.heartbeat(force=True)
+
+
+# ---------------------------------------------------------------- doctor ----
+def check():
+    """One ``level<TAB>message`` line per finding. Silent until the remote is set up."""
+    if not CONFIG.exists() and not TOKEN.exists():
+        return []
+    lines = []
+    try:
+        config = load()
+    except ValueError as error:
+        return [["fail", f"discord remote: {error}"]]
+    if config is None:
+        return [["fail", "discord remote: a bot token is stored but there is no discord.json — run: grave discord setup"]]
+    for path, mode in ((STORE, 0o700), (CONFIG, 0o600), (TOKEN, 0o600), (AUDIT, 0o600), (STATE, 0o600)):
+        if path.exists() and (path.is_symlink() or path.stat().st_uid != os.geteuid() or path.stat().st_mode & 0o777 != mode):
+            lines.append(["fail", f"discord remote: {path} must be yours, mode {mode:o}, not a symlink"])
+    status = read_json(STATUS) or {}
+    live = time.time() - (status.get("heartbeat") or 0) < FRESH
+    if config["mode"] == "off":
+        if live and status.get("connected"):
+            lines.append(["fail", "discord remote: mode is off but the bot is still connected — restart gravedecay-discord"])
+        return lines or [["ok", "discord remote off (nothing connected)"]]
+    if not TOKEN.exists():
+        lines.append(["fail", "discord remote: mode is on but no bot token — run: grave discord token"])
+    if live and status.get("connected"):
+        lines.append(["ok", f"discord remote connected, mode {config['mode']} (outbound only, nothing listens)"])
+    else:
+        lines.append(["fail", f"discord remote: not connected ({status.get('error') if live else 'gravedecay-discord is not running'})"])
+    for project in sorted({spot["project"] for spot in config["channels"].values()}):
+        argv = [T3, "thread", "list", "--base-dir", str(BASE), "--json", "--project", str(ROOT / "repos" / project)]
+        try:
+            good = subprocess.run(argv, capture_output=True, text=True, timeout=60).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            good = False
+        lines.append(["ok", f"discord remote: T3 project {project} reachable through t3 thread"] if good else
+                     ["fail", f"discord remote: t3 thread cannot list project {project} — T3 down, older than 0.1.2,"
+                              " or the repo is not a T3 project"])
+    return lines
+
+
+def selftest(argv):
+    """Unattended, on this box: one real T3 turn through the same code path, and the bot token
+    against Discord when one is stored. Leaves one T3 thread titled "Discord selftest"."""
+    config, bot, failed = load(), Bot(), []
+
+    def report(good, text):
+        print(("ok    " if good else "FAIL  ") + text, flush=True)
+        failed.extend([] if good else [text])
+    spots = list((config or {}).get("channels", {}).values())
+    spots = ([s for s in spots if s["project"] == argv[0]] or [{"project": argv[0]}])[:1] if argv else spots[:1]
+    if not spots:
+        report(False, "no project: run grave discord setup, or grave discord selftest <repo>")
+    for spot in spots:
+        model = ["--provider", spot["provider"], "--model", spot["model"]] if "model" in spot else []
+        try:
+            started = bot.t3("start", "--title", "Discord selftest", *model, str(ROOT / "repos" / spot["project"]), "-",
+                             stdin="Reply with exactly the word pong and nothing else. Use no tools.")
+            text, good = bot.follow(None, started["threadId"], started["runId"])
+            report(good and "pong" in text.lower(), f"T3 turn in {spot['project']}: thread {started['threadId']} answered {text[:60]!r}")
+        except (T3Error, KeyError) as error:
+            report(False, f"T3 turn in {spot['project']}: {error}")
+    if not TOKEN.exists():
+        print("skip  no bot token stored: Discord not checked (grave discord token)")
+    else:
+        bot.token = TOKEN.read_text().strip()
+        try:
+            me = bot.rest("GET", "/users/@me")
+            left = bot.rest("GET", "/gateway/bot").get("session_start_limit", {}).get("remaining")
+            report(bool(me.get("bot")), f"Discord accepts the token as bot {me.get('username')} ({left} gateway logins left today)")
+            for cid in (config or {}).get("channels", {}):
+                seen = bot.rest("GET", f"/channels/{cid}")
+                report(True, f"bot can see channel {cid} (#{seen.get('name')})")
+        except DiscordError as error:
+            report(False, f"Discord: {error}")
+    if config and config["mode"] != "off":
+        status = read_json(STATUS) or {}
+        report(bool(status.get("connected")) and time.time() - (status.get("heartbeat") or 0) < FRESH,
+               f"gateway connected, mode {config['mode']}")
+    print("discord selftest: " + (f"{len(failed)} failure(s)" if failed else "passed"))
+    return 1 if failed else 0
+
+
+# ------------------------------------------------------------------- CLI ----
+USAGE = ("usage: grave discord [status | setup <owner-id> <channel-id> <repo> | token | logout | mode <off|auto|ask>"
+         " | selftest [repo]]\n"
+         "  setup   write discord.json (mode off), or add one channel to it\n"
+         "  token   store the bot token (prompted, or read from stdin)\n"
+         "  mode    off: disconnected. auto: allowlisted mentions run at once. ask: the owner approves each one\n"
+         "  selftest  one real T3 turn and a token check, unattended; exit 1 on a failure")
+
+
+def main(argv):
+    verb = argv[0] if argv else "status"
+    if verb == "serve":
+        return Bot().serve()
+    if verb == "check":
+        for level, message in check():
+            print(f"{level}\t{message}")
+        return 0
+    try:
+        if verb == "selftest" and len(argv) <= 2:
+            return selftest(argv[1:])
+        if verb == "setup" and len(argv) == 4:
+            config = load() or {"mode": "off", "owner": argv[1], "users": [], "channels": {}, "daily_turns": 40, "thread_turns": 12}
+            config["channels"][argv[2]] = dict(config["channels"].get(argv[2], {}), project=argv[3])
+            write(CONFIG, json.dumps(validate(config), indent=2) + "\n")
+            print(f"{CONFIG} written (mode {config['mode']}). Next: grave discord token, then grave discord mode auto")
+        elif verb == "token" and len(argv) == 1:
+            token = (getpass.getpass("Bot token: ") if sys.stdin.isatty() else sys.stdin.read(4096)).strip()
+            if not re.fullmatch(r"[A-Za-z0-9._-]{30,200}", token):
+                raise ValueError("that is not a bot token (Developer Portal → Bot → Reset Token)")
+            write(TOKEN, token + "\n")
+            print(f"bot token stored in {TOKEN} (0600)")
+        elif verb == "logout" and len(argv) == 1:
+            TOKEN.unlink(missing_ok=True)
+            print("bot token deleted; reset it in the Developer Portal too")
+        elif verb == "mode" and len(argv) == 2:
+            config = load()
+            if config is None:
+                raise ValueError("not set up — run: grave discord setup <owner-id> <channel-id> <repo>")
+            config["mode"] = argv[1]
+            write(CONFIG, json.dumps(validate(config), indent=2) + "\n")
+            print(f"discord remote mode: {argv[1]}" + ("" if argv[1] == "off" or TOKEN.exists() else " (no token yet: grave discord token)"))
+        elif verb == "status" and len(argv) == 1:
+            config, status = load(), read_json(STATUS) or {}
+            live = time.time() - (status.get("heartbeat") or 0) < FRESH
+            since = midnight()
+            used = sum(1 for at in (read_json(STATE) or {}).get("turns", []) if at >= since)
+            print(json.dumps({"mode": config["mode"] if config else None, "token": TOKEN.exists(),
+                              "connected": bool(live and status.get("connected")),
+                              "error": status.get("error") if live else "gravedecay-discord is not running",
+                              "turns_today": used, "daily_turns": config["daily_turns"] if config else None,
+                              "channels": {c: s["project"] for c, s in config["channels"].items()} if config else {}}, indent=2))
+        else:
+            print(USAGE, file=sys.stderr)
+            return 2
+    except ValueError as error:
+        print(f"discord: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

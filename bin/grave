@@ -1581,7 +1581,7 @@ appliance_owner_ok() {
   [[ -d "$home" && "$(stat -c %U "$GRAVE_ROOT")" == "$owner" && "$(stat -c %U "$home")" == "$owner" ]] || return 1
   # Only owner services belong here. gravedecay-net deliberately runs as root
   # to manage networking; workspace services have their own Unix identities.
-  for unit in gravedecay t3code gravedecay-term gravedecay-upgrade gravedecay-backup gravedecay-digest gravedecay-gamewatch gravedecay-keepalive gravedecay-selfheal; do
+  for unit in gravedecay t3code gravedecay-term gravedecay-upgrade gravedecay-backup gravedecay-digest gravedecay-gamewatch gravedecay-keepalive gravedecay-selfheal gravedecay-discord; do
     properties=$(systemctl show -p LoadState -p User "$unit") || return 1
     grep -qx 'LoadState=loaded' <<<"$properties" || continue
     actual=$(sed -n 's/^User=//p' <<<"$properties")
@@ -1601,16 +1601,19 @@ diggers_units_installed() {
   systemctl cat gravedecay-digger@.service gravedecay-digger-owner@.service >/dev/null 2>&1
 }
 digger_report() { # one doctor line per diggers.py finding: ok / warn (login) / fail
-  local report level message
-  report=$(env GRAVE_ROOT="$GRAVE_ROOT" GRAVE_BIN="$(readlink -f "$0")" DIGGER_CODEX_BIN="${DIGGER_CODEX_BIN:-}" \
-    DIGGER_CLAUDE_BIN="${DIGGER_CLAUDE_BIN:-}" python3 "$GRAVE_ROOT/scripts/diggers.py" check 2>&1) \
-    || report=$'fail\tdigger probe crashed: '"${report//$'\n'/ }"
+  probe_report digger env GRAVE_ROOT="$GRAVE_ROOT" GRAVE_BIN="$(readlink -f "$0")" DIGGER_CODEX_BIN="${DIGGER_CODEX_BIN:-}" \
+    DIGGER_CLAUDE_BIN="${DIGGER_CLAUDE_BIN:-}" python3 "$GRAVE_ROOT/scripts/diggers.py" check
+}
+probe_report() { # probe_report <name> <command…>: the command prints level<TAB>message lines
+  local name=$1 report level message
+  shift
+  report=$("$@" 2>&1) || report=$'fail\t'"$name probe crashed: ${report//$'\n'/ }"
   while IFS=$'\t' read -r level message; do
     case "$level" in
       ok)   ok "$message" ;;
       warn) warn "$message" ;;
       fail) fail "$message" "${message%%:*}" ;;
-      *)    [[ -z "$level" ]] || fail "digger probe: $level $message" "digger probe" ;;
+      *)    [[ -z "$level" ]] || fail "$name probe: $level $message" "$name probe" ;;
     esac
   done <<<"$report"
 }
@@ -1639,6 +1642,10 @@ cmd_doctor() { # grave doctor [--no-page]
     check "digger runner installed" test -r "$GRAVE_ROOT/scripts/diggers.py"
     check "digger unit templates installed" diggers_units_installed
     digger_report
+    check "discord remote installed" test -r "$GRAVE_ROOT/scripts/t3-discord.py"
+    probe_report "discord remote" env GRAVE_ROOT="$GRAVE_ROOT" python3 "$GRAVE_ROOT/scripts/t3-discord.py" check
+  elif [[ -e "$GRAVE_ROOT/config/discord/discord.json" ]] && ! grep -Eq '"mode": *"off"' "$GRAVE_ROOT/config/discord/discord.json"; then
+    fail "discord remote is on in multi-user mode — it drives the owner's T3; run: grave discord mode off"
   fi
   check "issue agent task runner installed" test -r "$GRAVE_ROOT/scripts/agent-task.py"
   check "issue tasks private and consistent with session metadata" agent_tasks_check
@@ -2525,6 +2532,7 @@ UNINSTALL_UNITS=(
   gravedecay-notify@.service
   gravedecay-t3@.service gravedecay-term@.service gravedecay-dashboard@.service
   gravedecay-digger@.service gravedecay-digger-owner@.service
+  gravedecay-discord.service
 )
 
 # Descriptions are written as completed results ("units stopped"), so the ✓ line
@@ -2996,6 +3004,10 @@ grave — gravedecay appliance control 🪦
                              'status' shows the watcher and last signal
   grave keepalive [on|off]   "always alive": warm tailnet relay paths so a
                              remote/relay device's websocket doesn't idle-drop
+  grave discord [status|setup|token|logout|mode <off|auto|ask>|selftest]
+                             Discord remote for T3 Code: allowlisted @mentions
+                             start T3 threads (docs/DISCORD.md); selftest is
+                             also the discord-selftest action
   grave notify <t> [body]    page your devices: ntfy topic and/or Web Push to
                              the installed PWA (enroll in ⚙️ settings). Agents,
                              failing units, and doctor use the same channels —
@@ -3051,6 +3063,9 @@ case "${1:-help}" in
   bootmode)   shift || true; cmd_bootmode "$@" ;;
   gamewatch)  shift || true; cmd_gamewatch "$@" ;;
   keepalive)  shift || true; cmd_keepalive "$@" ;;
+  discord)    shift || true
+              [[ "${MULTI_USER:-0}" == 0 || "${1:-}" == mode && "${2:-}" == off ]] || { bad "the Discord remote requires single-owner mode"; exit 1; }
+              exec env GRAVE_ROOT="$GRAVE_ROOT" python3 "$GRAVE_ROOT/scripts/t3-discord.py" "$@" ;;
   logs)       shift; cmd_logs "$@" ;;
   keeper)     shift || true; exec env GRAVE_ROOT="$GRAVE_ROOT" GRAVE_CONF="$CONF" python3 "$GRAVE_ROOT/scripts/keeper.py" "$@" ;;
   digger)     shift || true

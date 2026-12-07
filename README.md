@@ -252,6 +252,7 @@ grave backup                              # bundles, configs, volumes; grave res
 | [docs/DASHBOARD.md](docs/DASHBOARD.md) | Dashboard layout and the Overnight report |
 | [docs/DISPATCH.md](docs/DISPATCH.md) | Starting work from a Linear issue |
 | [docs/DIGGERS.md](docs/DIGGERS.md) | Focused agents: definitions, identity tiers, own logins, conversations, Slack, approvals, budgets, audit |
+| [docs/DISCORD.md](docs/DISCORD.md) | Discord remote: allowlisted mentions start T3 threads; modes, turn caps, the trade |
 | [docs/NOTIFICATIONS.md](docs/NOTIFICATIONS.md) | Web Push and ntfy |
 | [docs/SECURITY.md](docs/SECURITY.md) | Threat model, sudoers scope, T3 Connect, the shared account |
 | [docs/INSTALL.md](docs/INSTALL.md) | Choosing the appliance account |
