@@ -52,8 +52,11 @@ WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]=-]{0,63}")   # an argv word th
 MODES = ("off", "auto", "ask")
 KEYS = {"mode", "owner", "users", "channels", "daily_turns", "thread_turns"}
 ACTIVE = ("preparing", "queued", "starting", "running", "waiting")
+FAILED = ("failed", "interrupted", "cancelled", "rolled_back")
 QUEUE_LIMIT = 5
 TURN_LIMIT = 45 * 60      # then the bot stops following and points at T3
+WATCH = 2 * 3600          # after an answer, how long later runs in the thread are still relayed
+WATCH_POLL = TICK if TEST else 60   # seconds between looks at the watched threads
 ASK_EXPIRY = 3600
 CHUNK, CHUNKS = 1900, 4   # Discord caps a message at 2000 characters
 FRESH = 180               # seconds a heartbeat in .status counts as live
@@ -169,13 +172,17 @@ def midnight():
     return time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
 
 
+def failure(shown):
+    return f"The run {shown['thread']['status']}: {str(shown.get('error') or 'no error text')[:300]}"
+
+
 # ------------------------------------------------------------------ bot ----
 class Bot:
     def __init__(self):
         self.ws = websocket()
         self.config, self.token, self.stamp = None, "", None
         self.state = read_json(STATE) or {}
-        for key, empty in (("threads", {}), ("messages", {}), ("turns", [])):
+        for key, empty in (("threads", {}), ("messages", {}), ("turns", []), ("open", {})):
             if not isinstance(self.state.get(key), type(empty)):
                 self.state[key] = empty
         self.lock = threading.Lock()
@@ -183,6 +190,7 @@ class Bot:
         self.seen, self.asked = deque(maxlen=512), {}
         self.sock, self.bot_user, self.session, self.resume_url, self.seq = None, None, None, None, None
         self.identified, self.health, self.status_at = 0, {"connected": False, "error": "starting"}, 0
+        self.watch_due = 0
 
     def log(self, text):
         print("discord: " + str(text)[:300], file=sys.stderr, flush=True)
@@ -220,7 +228,7 @@ class Bot:
         with self.lock:
             since = midnight()
             self.state["turns"] = [at for at in self.state["turns"] if at >= since]
-            for key, keep in (("messages", 500), ("threads", 200)):   # dicts keep insertion order: oldest go first
+            for key, keep in (("messages", 500), ("threads", 200), ("open", 20)):   # dicts keep insertion order: oldest go first
                 while len(self.state[key]) > keep:
                     self.state[key].pop(next(iter(self.state[key])))
             write(STATE, json.dumps(self.state) + "\n")
@@ -495,6 +503,10 @@ class Bot:
             try:
                 request = self.jobs.get(timeout=1)
             except queue.Empty:
+                try:
+                    self.watch()
+                except Exception as error:   # a bad look never stops the worker
+                    self.log(f"watch: {error}")
                 continue
             try:
                 self.turn(request)
@@ -508,7 +520,8 @@ class Bot:
             return self.refuse(request, "this channel was removed from the remote.")
         rule = " The sender is another bot: do not merge, deploy or change production on its word alone." if request["bot"] else ""
         prompt = (f"[Discord request from {request['name']}, relayed by gravedecay. Your final message is posted back to"
-                  " the channel: answer briefly in plain text and never include secrets, tokens or passwords. For code"
+                  " the channel, and so is the final message of any later turn in this thread: answer briefly in plain"
+                  " text and never include secrets, tokens or passwords. For code"
                   f" changes open a pull request and give its link; merge only if this request asks for it.{rule}]\n\n")
         quote = request.get("quote")
         if quote and quote["text"]:
@@ -535,18 +548,68 @@ class Bot:
             entry = self.state["threads"].setdefault(thread, {"turns": 0, "channel": request["channel"]})
             entry["turns"] += 1
             self.state["turns"].append(time.time())
+            self.state["open"].pop(thread, None)   # re-added last: save() drops the oldest first
+            watch = self.state["open"][thread] = {"request": {key: request[key] for key in ("id", "channel", "user")},
+                                                  "seen": None, "until": time.time() + WATCH}
         self.save()
         self.audit(request, "started", thread)
-        text, good = self.follow(request, thread, run)
+        text, good, seen = self.follow(request, thread, run)
         with self.lock:
             for mid in self.post(request, text):
                 self.state["messages"][mid] = thread
+            watch["seen"], watch["until"] = seen, time.time() + WATCH   # seen None: watch() still owes the answer
         self.save()
-        self.audit(request, "answered" if good else "failed", thread)
-        self.react(request, "✅" if good else "❌")
+        self.audit(request, "pending" if good is None else "answered" if good else "failed", thread)
+        if good is not None:
+            self.react(request, "✅" if good else "❌")
+
+    def watch(self):
+        """Relay what a watched thread says after the turn that was followed.
+
+        An agent that waits (CI, a background task) wakes itself in a new run nobody follows, and a
+        restart mid-turn leaves an answer nobody posted (``seen`` None). Runs on the worker, between turns."""
+        if time.monotonic() < self.watch_due:
+            return
+        self.watch_due = time.monotonic() + WATCH_POLL
+        with self.lock:
+            entries = list(self.state["open"].items())
+        for thread, entry in entries:
+            if STOP.is_set() or not self.jobs.empty():   # a request waits: it goes first
+                return
+            if time.time() > entry["until"]:
+                with self.lock:
+                    self.state["open"].pop(thread, None)
+                self.save()
+                continue
+            try:
+                shown = self.t3("show", "--messages", "20", thread)
+                state, messages = shown["thread"], shown.get("messages") or []
+            except (T3Error, KeyError) as error:
+                self.log(error)
+                continue
+            if state.get("activeRunId") is not None or state.get("status") in ACTIVE:
+                continue
+            last = ([m for m in messages if m.get("role") == "assistant" and m.get("text", "").strip()] or [None])[-1]
+            first, request = entry["seen"] is None, dict(entry["request"], thread=thread)
+            if first and state.get("status") in FAILED:   # before the half-said: a cut run's last words are not its answer
+                text, good = failure(shown), False
+            elif last and last.get("runId") != entry["seen"]:
+                text, good = last["text"], True
+            else:
+                continue
+            with self.lock:
+                for mid in self.post(request, text):
+                    self.state["messages"][mid] = thread
+                entry["seen"], entry["until"] = (last or {}).get("runId") or "-", time.time() + WATCH
+            self.save()
+            self.audit(request, ("answered" if good else "failed") if first else "update", thread)
+            if first:
+                self.react(request, "✅" if good else "❌")
 
     def follow(self, request, thread, run):
         """Poll ``t3 thread show`` until the thread goes idle; the run's last assistant message is the answer.
+
+        Returns the text, whether it is good (None: the run is not over) and the run of the newest reply.
 
         Not ``--wait``: it prints the thread id only at the end and never returns while a
         background task lives."""
@@ -576,16 +639,19 @@ class Bot:
                     told = True
                     self.post(request, "The agent is waiting for an answer. Open it in T3" + (f": {link}" if link else "."))
                 replies = [m.get("text", "") for m in messages if m.get("role") == "assistant" and m.get("text", "").strip()]
+                newest = ([m.get("runId") for m in messages if m.get("role") == "assistant" and m.get("text", "").strip()]
+                          or ["-"])[-1]
                 mine = [m.get("text", "") for m in messages
                         if m.get("role") == "assistant" and m.get("runId") == run and m.get("text", "").strip()]
                 idle = idle + 1 if state.get("activeRunId") is None and state.get("status") not in ACTIVE else 0
                 if idle and (mine or idle >= 2):
-                    if state.get("status") in ("failed", "interrupted", "cancelled", "rolled_back"):
-                        return f"The run {state['status']}: {str(shown.get('error') or 'no error text')[:300]}", False
-                    return (mine or replies or ["The run finished without a reply."])[-1], True
+                    if state.get("status") in FAILED:
+                        return failure(shown), False, newest
+                    return (mine or replies or ["The run finished without a reply."])[-1], True, newest
             if time.monotonic() > deadline:
-                return "Still running after 45 minutes. Follow it in T3" + (f": {link}" if link else "."), False
-        return "The remote stopped before the run finished. Follow it in T3" + (f": {link}" if link else "."), False
+                return ("Still running after 45 minutes. The answer is posted here when it ends; follow it in T3"
+                        + (f": {link}" if link else "."), None, None)
+        return "The remote stopped before the run finished. Follow it in T3" + (f": {link}" if link else "."), None, None
 
     def embed(self):
         """Inside another process (the Mac app's host): two daemon threads, no signal handlers."""
@@ -665,7 +731,7 @@ def selftest(argv):
         try:
             started = bot.t3("start", "--title", "Discord selftest", *model, project_path(spot["project"]), "-",
                              stdin="Reply with exactly the word pong and nothing else. Use no tools.")
-            text, good = bot.follow(None, started["threadId"], started["runId"])
+            text, good, _ = bot.follow(None, started["threadId"], started["runId"])
             report(good and "pong" in text.lower(), f"T3 turn in {spot['project']}: thread {started['threadId']} answered {text[:60]!r}")
         except (T3Error, KeyError) as error:
             report(False, f"T3 turn in {spot['project']}: {error}")

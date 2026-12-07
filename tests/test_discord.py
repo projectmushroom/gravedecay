@@ -46,7 +46,9 @@ elif verb == "send":
     print(json.dumps({"threadId": args[-2], "runId": run, "delivery": "started"}))
 elif verb == "show":
     canned = json.loads((home / "t3.show").read_text()) if (home / "t3.show").exists() else {}
-    asked = turns[-1]["stdin"].split("\n\n", 1)[-1]
+    mine = [n for n, c in enumerate(turns, 1) if (f"T{n}" if c["argv"][1] == "start" else c["argv"][-2]) == args[-1]]
+    run = f"R{mine[-1]}"   # the thread asked about, not the newest turn anywhere
+    asked = turns[mine[-1] - 1]["stdin"].split("\n\n", 1)[-1]
     print("warning: the t3 CLI is newer than the server")
     print(json.dumps({"thread": dict({"status": "completed", "activeRunId": None, "pendingRequestCount": 0,
                                       "link": "https://box.example/thread"}, **canned.get("thread", {})),
@@ -371,6 +373,70 @@ class IntakeTests(Remote):
         (self.root / "t3.show").unlink()
         self.assertEqual(self.answered(mid), {"✅"})
         self.assertEqual(self.fake.posts()[-1]["content"], "answer: deploy")
+
+
+class WatchTests(Remote):
+    def test_a_later_run_in_the_thread_is_relayed_once(self):
+        mid = self.fake.say(ORACLE, "open a PR and say when CI is green", bot=True)
+        self.answered(mid)
+        self.assertIn("so is the final message of any later turn", self.t3_calls()[0]["stdin"])
+        shows = len(self.t3_calls("show"))
+        (self.root / "t3.show").write_text(json.dumps({   # the agent woke itself and is still working
+            "thread": {"status": "running", "activeRunId": "R9"},
+            "messages": [{"role": "assistant", "runId": "R9", "text": "checking CI"}]}))
+        self.until(lambda: len(self.t3_calls("show")) >= shows + 3, "a few looks")
+        self.assertEqual(len(self.fake.posts()), 1)   # nothing mid-run
+        (self.root / "t3.show").write_text(json.dumps({"messages": [
+            {"role": "assistant", "runId": "R1", "text": "PR open"}, {"role": "assistant", "runId": "R9", "text": "CI is green"}]}))
+        self.until(lambda: len(self.fake.posts()) == 2, "the update")
+        update = self.fake.posts()[-1]
+        self.assertEqual(update["content"], "CI is green")
+        self.assertEqual(update["message_reference"]["message_id"], mid)   # pings the asker again
+        self.assertEqual(set(self.bot.state["messages"].values()), {"T1"})   # a reply to the update continues the thread
+        self.assertEqual(len(self.bot.state["messages"]), 2)
+        shows = len(self.t3_calls("show"))
+        self.until(lambda: len(self.t3_calls("show")) >= shows + 3, "more looks")
+        self.assertEqual(len(self.fake.posts()), 2)   # said once
+        self.assertEqual([line["outcome"] for line in self.audit()], ["started", "answered", "update"])
+        self.assertEqual(len(self.t3_calls()), 1)   # watching starts no turn
+
+        with self.bot.lock:
+            self.bot.state["open"]["T1"]["until"] = 0
+        self.until(lambda: not self.bot.state["open"], "the watch to end")
+
+    def test_a_turn_cut_off_by_a_restart_is_answered_by_the_next_process(self):
+        (self.root / "t3.show").write_text(json.dumps({"thread": {"status": "running", "activeRunId": "R1"}}))
+        mid = self.fake.say(PAL, "a long job")
+        self.until(lambda: self.mod.STATE.exists() and json.loads(self.mod.STATE.read_text())["open"].get("T1"),
+                   "the turn on disk before the wait")
+        self.mod.STOP.set()   # the process goes away mid-turn
+        for thread in self.threads:
+            thread.join(10)
+        self.assertEqual(self.audit()[-1]["outcome"], "pending")
+        self.assertNotIn("❌", self.fake.reactions(mid))   # not a failure: the answer is still owed
+        before = len(self.fake.posts())
+        self.mod.STOP.clear()
+        (self.root / "t3.show").unlink()
+        after = self.mod.Bot()   # reads state.json
+        self.assertTrue(after.reload())
+        after.watch()
+        self.assertEqual(len(self.fake.posts()), before + 1)
+        self.assertEqual(self.fake.posts()[-1]["content"], "answer: a long job")
+        self.assertEqual(self.fake.posts()[-1]["message_reference"]["message_id"], mid)
+        self.assertIn("✅", self.fake.reactions(mid))
+        self.assertEqual(self.audit()[-1]["outcome"], "answered")
+        after.watch_due = 0
+        after.watch()
+        self.assertEqual(len(self.fake.posts()), before + 1)
+
+        (self.root / "t3.show").write_text(json.dumps({"thread": {"status": "failed"}, "messages": [], "error": "provider quota"}))
+        with after.lock:
+            after.state["open"]["T1"]["seen"] = None
+        after.watch_due = 0
+        after.watch()
+        self.assertEqual(self.fake.posts()[-1]["content"], "The run failed: provider quota")
+        self.assertIn("❌", self.fake.reactions(mid))
+        self.mod.STOP.set()
 
 
 class QuoteTests(Remote):
