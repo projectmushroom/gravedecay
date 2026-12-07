@@ -135,6 +135,40 @@ class NativeHostTests(unittest.TestCase):
             with socket.socket() as probe:
                 self.assertNotEqual(probe.connect_ex(('127.0.0.1', number)), 0)
 
+    def test_discord_remote_rides_in_the_host_and_its_findings_reach_the_doctor(self):
+        bundle = self.root / 'bundle'
+        for name in ('t3-discord.py', 'digger-slack.py'):
+            shutil.copy(ROOT / 'libexec' / name, bundle / name)
+        store = self.root / 'data/config/discord'
+        store.mkdir(parents=True, mode=0o700)
+        config = {'mode': 'auto', 'owner': '1' * 18, 'users': [], 'channels': {'5' * 18: {'project': '/tmp'}},
+                  'daily_turns': 40, 'thread_turns': 12}
+        (store / 'discord.json').write_text(json.dumps(config))
+        (store / 'discord.json').chmod(0o600)
+
+        def mode():
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                try:
+                    return json.loads((store / '.status').read_text())['mode']
+                except (OSError, ValueError):
+                    time.sleep(0.1)
+        child, ready = self.start()   # a remote that is on but cannot connect never blocks the host
+        self.assertEqual(mode(), 'auto')
+        doctor = self.command + ['--port', str(ready['port']), '--network-port', str(ready['network_port']), '--check']
+        failed = subprocess.run(doctor, env=self.environment, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('no bot token', failed.stderr)
+        (store / 'discord.json').write_text(json.dumps(dict(config, mode='off')))
+        deadline = time.time() + 15
+        while mode() != 'off' and time.time() < deadline:
+            time.sleep(0.2)
+        subprocess.run(doctor, env=self.environment, check=True, capture_output=True, timeout=30)
+        prepare = (ROOT / 'clients/apple/scripts/prepare-native-host.py').read_text()
+        self.assertIn("for name in ('t3-discord.py', 'digger-slack.py'):", prepare)
+        self.assertIn("'discord'):", prepare)
+        self.assertTrue(os.access(ROOT / 'clients/apple/host/discord', os.X_OK))
+
     def test_network_collision_does_not_leave_dashboard_running(self):
         with socket.socket() as occupied:
             occupied.bind(('127.0.0.1', 0))

@@ -80,6 +80,18 @@ def check(port, network_port):
         assert response.status == 200
 
 
+def discord():
+    """The Discord remote (docs/DISCORD.md), when the bundle carries it. Off until the owner sets it up."""
+    import importlib.util
+    path = Path(__file__).resolve().parent / 't3-discord.py'
+    if not path.exists():
+        return None
+    spec = importlib.util.spec_from_file_location('grave_discord', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def serve():
     import gravedecay as dashboard
     import gravenet as network
@@ -93,6 +105,12 @@ def serve():
             threading.Thread(target=net.serve_forever, daemon=True).start()
             port, network_port = web.server_port, net.server_port
             check(port, network_port)
+            try:   # the remote rides in this process and must never take the host down
+                remote = discord()
+                if remote:
+                    remote.Bot().embed()
+            except Exception:
+                traceback.print_exc()
             print(json.dumps({'ready': True, 'port': port, 'network_port': network_port}), flush=True)
             sys.stdin.buffer.read()  # Parent death/quit closes the pipe; no orphan server.
 
@@ -108,6 +126,9 @@ if __name__ == '__main__':
     try:
         if args.check:
             check(args.port, args.network_port)
+            remote = discord()   # doctor only: at startup the remote has not connected yet
+            for level, message in remote.check() if remote else ():
+                assert level != 'fail', message
             print('Native host doctor: dashboard, PWA, summary, management API, identity boundary and network pass')
         else:
             serve()

@@ -15,6 +15,7 @@ from pathlib import Path
 import queue
 import random
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -31,9 +32,13 @@ STORE = ROOT / "config/discord"
 CONFIG, STATE, STATUS, AUDIT = STORE / "discord.json", STORE / "state.json", STORE / ".status", STORE / "audit.jsonl"
 TOKEN = ROOT / "config/secrets/discord-token"   # no .env suffix: the shell loader exports those; backups skip config/secrets
 BASE = ROOT / "agents/t3code"                   # never the default ~/.t3 profile (AGENTS.md)
+if sys.platform == "darwin" and not BASE.exists():
+    BASE = Path.home() / ".t3"                  # a Mac app host has no T3 of its own: the T3 desktop app's profile
 TEST = os.environ.get("GRAVE_DISCORD_TEST") == "1"
 API = (os.environ.get("GRAVE_DISCORD_API") if TEST else None) or "https://discord.com/api/v10"   # the test seam is test-only
-T3 = os.environ.get("GRAVE_T3_BIN") or "t3"   # the unit pins the binary raise.sh found
+# The unit pins the binary raise.sh found; the Mac app's child has a short PATH, so look where T3 installs itself.
+T3 = os.environ.get("GRAVE_T3_BIN") or shutil.which("t3") or next(
+    (str(p) for p in (Path.home() / ".t3/bin/t3",) if p.exists()), "t3")
 TICK = float(os.environ.get("GRAVE_DISCORD_TICK", 8)) if TEST else 8   # typing lasts 10 s
 POLL = (TICK,) if TEST else (3, 5, 10, 15, 30)   # seconds between `t3 thread show` calls; the last repeats
 AGENT = "DiscordBot (https://github.com/projectmushroom/gravedecay, 1)"  # Discord rejects urllib's default
@@ -113,8 +118,10 @@ def validate(value):
         if not SNOWFLAKE.fullmatch(cid) or not isinstance(spot, dict) or "project" not in spot \
                 or set(spot) - {"project", "mode", "provider", "model", "options"}:
             raise ValueError(f"channel {cid}: needs project; may hold mode, provider, model, options")
-        if not isinstance(spot["project"], str) or not REPO.fullmatch(spot["project"]):
-            raise ValueError(f"channel {cid}: project must name a checkout under GRAVE_ROOT/repos")
+        name = spot["project"]
+        if not isinstance(name, str) or not (REPO.fullmatch(name) or (
+                name.startswith("/") and len(name) <= 300 and name.isprintable() and ".." not in Path(name).parts)):
+            raise ValueError(f"channel {cid}: project must name a checkout under GRAVE_ROOT/repos, or be an absolute path")
         if spot.get("mode", "auto") not in ("auto", "ask"):
             raise ValueError(f"channel {cid}: mode must be auto or ask")
         options = spot.get("options", [])
@@ -137,6 +144,11 @@ def load():
         return validate(json.loads(CONFIG.read_text()))
     except (OSError, ValueError) as error:
         raise ValueError(f"{CONFIG}: {error}") from None
+
+
+def project_path(name):
+    """A repo name under GRAVE_ROOT/repos, or the absolute path a Mac host gives."""
+    return name if name.startswith("/") else str(ROOT / "repos" / name)
 
 
 def chunks(text):
@@ -196,6 +208,8 @@ class Bot:
         return True
 
     def heartbeat(self, force=False):
+        if not CONFIG.exists():   # never set up: leave no trace
+            return
         if force or time.time() - self.status_at >= 20:
             self.status_at = time.time()
             write(STATUS, json.dumps(dict(self.health, heartbeat=self.status_at, pid=os.getpid(), queue=self.jobs.qsize(),
@@ -271,9 +285,9 @@ class Bot:
     def refuse(self, request, why, outcome="refused"):
         """Always marked. Words only for a human: two bots trading refusals would never stop."""
         self.audit(request, outcome)
-        self.react(request, "⛔")
         if not request["bot"]:
             self.post(request, "Not started: " + why)
+        self.react(request, "⛔")
 
     # ---- gateway ----
     def run(self):
@@ -494,7 +508,7 @@ class Bot:
                 for option in spot.get("options", []):
                     model += ["--option", option]
                 started = self.t3("start", "--title", "Discord: " + request["text"].splitlines()[0][:60], *model,
-                                  str(ROOT / "repos" / spot["project"]), "-", stdin=prompt)
+                                  project_path(spot["project"]), "-", stdin=prompt)
                 thread, run = started["threadId"], started["runId"]
         except (T3Error, KeyError) as error:
             return self.refuse(request, f"T3 did not take it ({error}).", "t3-failed")
@@ -554,6 +568,11 @@ class Bot:
                 return "Still running after 45 minutes. Follow it in T3" + (f": {link}" if link else "."), False
         return "The remote stopped before the run finished. Follow it in T3" + (f": {link}" if link else "."), False
 
+    def embed(self):
+        """Inside another process (the Mac app's host): two daemon threads, no signal handlers."""
+        for target in (self.work, self.run):
+            threading.Thread(target=target, name="discord", daemon=True).start()
+
     def serve(self):
         def stop(*_):
             STOP.set()
@@ -597,9 +616,9 @@ def check():
     if live and status.get("connected"):
         lines.append(["ok", f"discord remote connected, mode {config['mode']} (outbound only, nothing listens)"])
     else:
-        lines.append(["fail", f"discord remote: not connected ({status.get('error') if live else 'gravedecay-discord is not running'})"])
+        lines.append(["fail", f"discord remote: not connected ({status.get('error') if live else 'the remote is not running'})"])
     for project in sorted({spot["project"] for spot in config["channels"].values()}):
-        argv = [T3, "thread", "list", "--base-dir", str(BASE), "--json", "--project", str(ROOT / "repos" / project)]
+        argv = [T3, "thread", "list", "--base-dir", str(BASE), "--json", "--project", project_path(project)]
         try:
             good = subprocess.run(argv, capture_output=True, text=True, timeout=60).returncode == 0
         except (OSError, subprocess.SubprocessError):
@@ -625,7 +644,7 @@ def selftest(argv):
     for spot in spots:
         model = ["--provider", spot["provider"], "--model", spot["model"]] if "model" in spot else []
         try:
-            started = bot.t3("start", "--title", "Discord selftest", *model, str(ROOT / "repos" / spot["project"]), "-",
+            started = bot.t3("start", "--title", "Discord selftest", *model, project_path(spot["project"]), "-",
                              stdin="Reply with exactly the word pong and nothing else. Use no tools.")
             text, good = bot.follow(None, started["threadId"], started["runId"])
             report(good and "pong" in text.lower(), f"T3 turn in {spot['project']}: thread {started['threadId']} answered {text[:60]!r}")
@@ -700,7 +719,7 @@ def main(argv):
             used = sum(1 for at in (read_json(STATE) or {}).get("turns", []) if at >= since)
             print(json.dumps({"mode": config["mode"] if config else None, "token": TOKEN.exists(),
                               "connected": bool(live and status.get("connected")),
-                              "error": status.get("error") if live else "gravedecay-discord is not running",
+                              "error": status.get("error") if live else "the remote is not running",
                               "turns_today": used, "daily_turns": config["daily_turns"] if config else None,
                               "channels": {c: s["project"] for c, s in config["channels"].items()} if config else {}}, indent=2))
         else:

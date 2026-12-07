@@ -1,0 +1,8 @@
+#!/bin/sh
+# `grave discord` for a Mac hosted by Gravedecay.app: the same verbs as docs/DISCORD.md.
+#   /Applications/Gravedecay.app/Contents/Resources/NativeHost/discord status
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+case "$(uname -m)" in arm64) arch=aarch64 ;; *) arch=x86_64 ;; esac
+GRAVE_ROOT="$HOME/Library/Application Support/Gravedecay/NativeHost" \
+  exec "$here/$arch/python/bin/python3" -I -B "$here/t3-discord.py" "$@"

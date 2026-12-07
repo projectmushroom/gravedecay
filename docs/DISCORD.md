@@ -51,10 +51,36 @@ within a minute.
 
 - `owner`: your Discord user ID. The only one whose click approves.
 - `users`: who else may summon it, people and bots. Empty means only you.
-- `channels`: channel ID to `project` (a checkout under `$GRAVE_ROOT/repos`).
+- `channels`: channel ID to `project` (a checkout under `$GRAVE_ROOT/repos`, or
+  an absolute path).
   Optional per channel: `mode` (`auto` or `ask`), and `provider`, `model`,
   `options` as `t3 thread start` takes them (the ids T3's model picker shows).
 - Unknown keys are refused.
+
+## On a Mac hosted by Gravedecay.app
+
+The remote rides inside the app's host process, so it runs whenever the app
+is hosting. There is no `grave` CLI there; the bundle ships the same verbs:
+
+```sh
+alias grave-discord='/Applications/Gravedecay.app/Contents/Resources/NativeHost/discord'
+grave-discord setup <your-user-id> <channel-id> /Users/you/Sites/app
+grave-discord token
+grave-discord mode auto
+grave-discord selftest
+```
+
+Differences from the appliance:
+
+- `project` is an absolute path to a folder that is a T3 project.
+- It drives the **T3 Code desktop app** (`~/.t3`), which must be running. A
+  Mac with the `--agents` layer keeps using its own `agents/t3code`.
+- State lives under `~/Library/Application Support/Gravedecay/NativeHost/config/`.
+- The app's doctor (`macos/status.sh`) fails on any finding below.
+- The classic companion (`gravedecay-mac install`) does not start it.
+
+This is a remote action surface on what may be a personal Mac: an allowlisted
+sender reaches everything your Mac user can. Read [the trade](#the-trade).
 
 ## Modes
 

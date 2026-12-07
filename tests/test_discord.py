@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "libexec/t3-discord.py"
@@ -221,6 +222,7 @@ class Remote(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.tmp.name)
         (self.root / "repos/app").mkdir(parents=True)
+        (self.root / "agents/t3code").mkdir(parents=True)
         self.t3 = self.root / "t3"
         self.t3.write_text(STUB)
         self.t3.chmod(0o755)
@@ -327,6 +329,7 @@ class IntakeTests(Remote):
         self.assertEqual(len(self.fake.posts()), 1)   # a refusal to a bot is a reaction: no reply loop
         human = self.fake.say(PAL, "and me?")
         self.answered(human)
+        self.until(lambda: len(self.fake.posts()) == 2, "the refusal in words")   # the reaction lands first
         self.assertIn("T3 did not take it", self.fake.posts()[-1]["content"])
         self.assertIn("No running T3 Code server", self.fake.posts()[-1]["content"])
 
@@ -438,7 +441,7 @@ class GatewayTests(Remote):
         self.mod.write(self.mod.STATUS, json.dumps({"connected": True, "heartbeat": time.time() - 600}))
         self.mod.TOKEN.unlink()
         lines = self.mod.check()
-        self.assertIn(["fail", "discord remote: not connected (gravedecay-discord is not running)"], lines)
+        self.assertIn(["fail", "discord remote: not connected (the remote is not running)"], lines)
         self.assertIn(["fail", "discord remote: mode is on but no bot token — run: grave discord token"], lines)
         (self.root / "t3.fail").write_text("x")
         self.assertTrue(any(level == "fail" and "t3 thread cannot list project app" in text for level, text in self.mod.check()))
@@ -505,8 +508,36 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(self.mod.TOKEN.exists())
         self.assertEqual(self.cli("bogus").returncode, 2)
 
+    def test_a_mac_app_host_uses_the_desktop_t3_and_absolute_projects(self):
+        home = self.root / "home"
+        (home / ".t3/bin").mkdir(parents=True)
+        (home / ".t3/bin/t3").write_text("#!/bin/sh\n")
+        env = {"GRAVE_ROOT": str(self.root), "GRAVE_DISCORD_TEST": "1", "HOME": str(home), "PATH": str(self.root)}
+        saved = os.environ.pop("GRAVE_T3_BIN", None)
+        try:
+            with unittest.mock.patch.object(sys, "platform", "darwin"):
+                mac = load(env)
+            with unittest.mock.patch.object(sys, "platform", "linux"):
+                box = load(env)
+        finally:
+            if saved is not None:
+                os.environ["GRAVE_T3_BIN"] = saved
+        self.assertEqual((mac.BASE, mac.T3), (home / ".t3", str(home / ".t3/bin/t3")))   # the app's child has a short PATH
+        self.assertEqual(box.BASE, self.root / "agents/t3code")   # the appliance never falls back to ~/.t3
+        (self.root / "agents/t3code").mkdir(parents=True)
+        with unittest.mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(load(env).BASE, self.root / "agents/t3code")   # a Mac with the agents layer keeps its own T3
+        mac.validate(config(channels={CHANNEL: {"project": "/Users/me/Sites/app"}}))
+        self.assertEqual(mac.project_path("/Users/me/Sites/app"), "/Users/me/Sites/app")
+        self.assertEqual(mac.project_path("app"), str(self.root / "repos/app"))
+        for bad in ("/Users/me/../etc", "relative/path", "/tmp/\x07bell"):
+            with self.assertRaises(ValueError, msg=bad):
+                mac.validate(config(channels={CHANNEL: {"project": bad}}))
+
     def test_doctor_is_silent_until_set_up(self):
         self.assertEqual(self.mod.check(), [])
+        self.mod.Bot().heartbeat(force=True)
+        self.assertFalse(self.mod.STORE.exists())   # never set up: no trace on disk
         self.mod.write(self.mod.CONFIG, "{not json")
         self.assertEqual(self.mod.check()[0][0], "fail")
 

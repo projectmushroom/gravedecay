@@ -233,6 +233,9 @@ intake for diggers relies on. So:
   mode takes the owner's button click, never text. Refusals to bots are a
   reaction only. Turn caps bound a loop between bots.
 - Nothing listens; the firewall posture is unchanged. Single-owner mode only.
+- On a Mac hosted by the app it drives the T3 desktop app as your Mac user:
+  the whole HOME and every signed-in identity are in reach, which the Mac
+  default otherwise avoids. It stays off until you set it up.
 
 Doctor enforces the declared mode in both directions: `off` with a live
 connection fails, and so does `auto` or `ask` without one. The prompt lines
