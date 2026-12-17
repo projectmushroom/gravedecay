@@ -39,28 +39,48 @@ over the same origins and never require new listening ports on the box.
   Tailscale node. Build and distribution details live in
   `clients/apple/README.md`.
 
-- **T3 activity in the dashboard** is opt-in. Create the owner-only
-  `$GRAVE_ROOT/config/secrets/t3-activity.env` (mode 600), then restart the
-  dashboard:
+- **T3 activity in the dashboard and standalone Omarchy widget** is opt-in.
+  Create `$GRAVE_ROOT/config/secrets/t3-activity.env` (mode 600) as the
+  appliance owner. Use these four settings and restart the dashboard.
 
   ```sh
-  T3_ACTIVITY_URL=https://mac.ts.net       # or http://127.0.0.1:4711
-  T3_ACTIVITY_TOKEN=...                    # T3 orchestration:read only
-  T3_ACTIVITY_ENVIRONMENT="Mac T3"
+  T3_ACTIVITY_URL=http://127.0.0.1:4711
+  T3_ACTIVITY_TOKEN=...
+  T3_ACTIVITY_ENVIRONMENT="Local T3"
   T3_ACTIVITY_ENVIRONMENT_ID=...
   ```
 
-  A remote source must be tailnet HTTPS. The dashboard polls T3's shell
-  projection every few seconds and links to the thread; an expired/revoked
-  bearer renders as unavailable until it is re-paired/replaced. This is
-  dashboard-only metadata, never a notification or peer-summary feed.
+  For a local Linux grave, run the following as its owner to issue a scoped
+  session. The token is private. Store it only as `T3_ACTIVITY_TOKEN` in the
+  file above. Renew before expiry and restart `gravedecay.service` after a
+  change. T3 itself can stay running.
 
-- **Omarchy 4 / Quattro** — `clients/omarchy/` is a native Quickshell bar
-  widget. It reads local `tailscale status --json`, probes online peers at
-  `/grave/api/v1/summary`, and remembers validated plots across shell restarts.
-  It needs Tailscale and `curl`; see its README for installation and local
-  development. It stores only validated plot identities, last-seen times, and
-  sanitized summaries; no credentials, private work, or remote controls.
+  ```sh
+  t3 auth session issue --base-dir "$GRAVE_ROOT/agents/t3code" \
+    --scope orchestration:read --label "Gravedecay activity" --ttl 30d --token-only
+  ```
+
+  Use the environment ID from the T3 thread URL, the segment after
+  `/threads/`. A remote source must use tailnet HTTPS. The [activity API](API.md#owner-only-t3-activity)
+  returns bounded thread metadata. An expired session reports `unauthorized`.
+  Run `grave doctor` to check the source, access controls and response format.
+
+- **Omarchy 4 / Quattro** — install the [standalone widget](https://github.com/projectmushroom/omarchy-gravedecay)
+  on the desktop where you use the bar. A headless grave needs only its
+  dashboard and Tailscale Serve. The widget discovers graves via summary v1
+  and uses the signed-in Tailscale identity for activity, Keeper and Digger
+  conversations, and confirmed updates. It keeps discovery and history in
+  memory and needs no T3 credentials on the desktop.
+
+  ```sh
+  omarchy plugin add https://github.com/projectmushroom/omarchy-gravedecay.git --enable
+  # For an existing Git install
+  omarchy plugin update projectmushroom.gravedecay
+  ```
+
+  The [bundled widget](../clients/omarchy/README.md) is a separate read-only
+  Graveyard client with saved plots. Both use the same plugin ID. Choose one
+  and remove it before switching. The local installer protects Git installs.
 
 - **macOS menu bar** — `clients/macos-menubar/` is a macOS 15+ SwiftUI
   `MenuBarExtra` fleet widget. Every roughly 45 seconds (and when opened), it

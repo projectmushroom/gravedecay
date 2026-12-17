@@ -26,7 +26,9 @@ credentials, and services remain on their original plot.
   the header and menu-bar plot pickers select the destination. Terminal stays
   native; Dashboard and T3 open in the browser. This Mac, Work, and Network
   still describe the local Mac.
-- Omarchy: open the Graveyard widget for the plot list, picker, and links.
+- Omarchy: open the bundled Graveyard widget for saved plots and links.
+  The [standalone widget](CLIENTS.md) keeps its fleet in memory. Saved plots,
+  pairing controls and OS logos described here apply to the bundled widget.
 
 Mobile previews with fixture data: [collapsed switcher](../assets/graveyard-closed.png)
 and [open Graveyard](../assets/graveyard-switcher.png).
@@ -100,7 +102,7 @@ embed remote dashboards to disguise that boundary.
 ## Storage and access
 
 Saved inventory is local to each client, not synchronized: macOS uses app
-preferences (`graveyardPlots`); Omarchy uses
+preferences (`graveyardPlots`); the bundled Omarchy widget uses
 `${XDG_STATE_HOME:-~/.local/state}/gravedecay/plots.json` in a private directory;
 the web uses browser storage (`graveyard-plots-v1`) per dashboard origin.
 Clearing that storage resets the remembered plots. The records contain node

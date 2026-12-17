@@ -2536,6 +2536,30 @@ def t3_connect_state():
 
 def _t3_phase(thread):
     """T3's published attention → failure → running → completion precedence."""
+    # Protocol 2 separates a pending human request from a run that is
+    # waiting on other work. Only the former needs an attention badge.
+    pending = (thread.get("pendingRuntimeRequest") or {}).get("kind")
+    if pending == "user_input":
+        return "waiting_input"
+    if pending and pending != "auth_refresh":
+        return "waiting_approval"
+    tasks = thread.get("pendingBackgroundTasks") or []
+    if any(task.get("needsUserAction") for task in tasks):
+        return "waiting_input"
+    status = thread.get("activityRunStatus") or thread.get("status")
+    if status in ("preparing", "starting"):
+        return "starting"
+    if status in ("running", "waiting"):
+        return "working"
+    if status == "completed" and any(task.get("kind") in ("subagent", "background_task")
+                                     for task in tasks):
+        return "working"
+    if status in ("completed", "failed"):
+        if thread.get("settledAt") or (status == "completed" and thread.get("latestRunStopRequested")):
+            return None
+        return status
+
+    # Legacy shells expose session and latestTurn instead.
     turn = thread.get("latestTurn") or {}
     session = thread.get("session") or {}
     if thread.get("hasPendingApprovals"):
@@ -2562,66 +2586,124 @@ def normalize_t3_activity(snapshot):
         return []
     projects = {p.get("id"): p.get("title", "project") for p in snapshot.get("projects", [])
                 if isinstance(p, dict)}
+    host = urllib.parse.urlparse(T3_ACTIVITY_URL).hostname
+    origin = "" if host in ("127.0.0.1", "localhost") else T3_ACTIVITY_URL
+    prefix = origin + "/threads/" + urllib.parse.quote(T3_ACTIVITY_ENVIRONMENT_ID, safe="") + "/"
     rows = []
     for thread in snapshot.get("threads", []):
-        if not isinstance(thread, dict):
+        if not isinstance(thread, dict) or thread.get("archivedAt") or thread.get("deletedAt"):
+            continue
+        phase = _t3_phase(thread)
+        tid = thread.get("id")
+        if not phase or not isinstance(tid, str) or not tid or len(tid) > 256 or tid in (".", ".."):
             continue
         session = thread.get("session") or {}
-        phase = _t3_phase(thread)
+        model = thread.get("modelSelection") or {}
         liveness = thread.get("backgroundLiveness")
-        if phase is None and liveness not in ("working", "monitoring"):
-            continue
         progress = thread.get("planProgress")
         progress = progress if isinstance(progress, dict) else {}
+        completed, total = progress.get("completedSteps"), progress.get("totalSteps")
+        updated = thread.get("updatedAt")
         rows.append({
-            "environment": T3_ACTIVITY_ENVIRONMENT,
+            "environment": T3_ACTIVITY_ENVIRONMENT[:160],
             "project": str(projects.get(thread.get("projectId"), "project"))[:160],
             "title": str(thread.get("title", "thread"))[:160],
-            "provider": str(session.get("providerName") or
-                            (thread.get("modelSelection") or {}).get("instanceId") or
-                            (thread.get("modelSelection") or {}).get("provider", ""))[:80],
-            "model": str((thread.get("modelSelection") or {}).get("model", ""))[:120],
+            "provider": str(session.get("providerName") or thread.get("providerInstanceId") or
+                            model.get("instanceId") or model.get("provider", ""))[:80],
+            "model": str(model.get("model", ""))[:120],
             "phase": phase,
             "liveness": liveness if liveness in ("working", "monitoring") else None,
-            "plan": {"step": str(progress.get("step", ""))[:240],
-                     "completed": progress.get("completedSteps"), "total": progress.get("totalSteps")}
+            "plan": {"step": str(progress["step"])[:240],
+                     "completed": completed if type(completed) is int else None,
+                     "total": total if type(total) is int else None}
                     if progress.get("step") else None,
-            "updated_at": thread.get("updatedAt"),
-            "link": f"{T3_ACTIVITY_URL}/threads/{urllib.parse.quote(T3_ACTIVITY_ENVIRONMENT_ID, safe='')}/{urllib.parse.quote(str(thread.get('id', '')), safe='')}",
+            "updated_at": updated[:64] if isinstance(updated, str) else None,
+            "link": prefix + urllib.parse.quote(tid, safe=""),
         })
-    return rows
+    # The standalone widget accepts 50 records and a 128 KiB response.
+    # T3 can send the currently running thread last, after years of history.
+    rows.sort(key=lambda row: row["updated_at"] or "", reverse=True)
+    rows.sort(key=lambda row: row["phase"] in ("failed", "completed"))
+    result = []
+    remaining = 127 * 1024  # reserve room for the envelope and counts
+    for row in rows[:50]:
+        remaining -= len(json.dumps(row)) + 2
+        if remaining < 0:
+            break
+        result.append(row)
+    return result
+
+
+def _t3_activity_result(status, threads=None, updated_at=None):
+    """Stable, bounded owner-client projection; never includes transcripts."""
+    threads = threads or []
+    counts = {"working": 0, "attention": 0, "failed": 0, "completed": 0}
+    for thread in threads:
+        phase = thread.get("phase")
+        if phase in ("working", "starting"):
+            counts["working"] += 1
+        elif phase in ("waiting_approval", "waiting_input"):
+            counts["attention"] += 1
+        elif phase in ("failed", "completed"):
+            counts[phase] += 1
+    counts["active"] = counts["working"] + counts["attention"]
+    result = {"product": "gravedecay", "api_version": 1, "status": status,
+              "counts": counts, "threads": threads}
+    if updated_at:
+        result["updated_at"] = updated_at
+    return result
+
+
+class _NoActivityRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        # Never forward a bearer to another origin.
+        return None
+
+
+_T3_OPENER = urllib.request.build_opener(_NoActivityRedirect)
 
 
 def t3_activity():
-    """Fetch the narrow T3 shell read model, never a transcript or detail API."""
+    """Fetch the owner-client T3 shell model, never a transcript/detail API."""
     if not _t3_activity_configured():
-        return {"status": "disabled", "threads": []}
+        return _t3_activity_result("disabled")
     def fetch():
         request = urllib.request.Request(T3_ACTIVITY_URL + "/api/orchestration/shell",
                                          headers={"Authorization": "Bearer " + T3_ACTIVITY_TOKEN,
+                                                  "X-T3-Orchestration-Protocol": "2",
                                                   "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=T3_ACTIVITY_TIMEOUT) as response:
-                snapshot = json.load(response)
+            with _T3_OPENER.open(request, timeout=T3_ACTIVITY_TIMEOUT) as response:
+                limit = 8 * 1024 * 1024
+                raw = response.read(limit + 1)
+                if len(raw) > limit:
+                    return _t3_activity_result("unreachable")
+                snapshot = json.loads(raw)
         except urllib.error.HTTPError as error:
-            return {"status": "unauthorized" if error.code in (401, 403) else "unreachable", "threads": []}
-        except (OSError, ValueError, TimeoutError):
-            return {"status": "unreachable", "threads": []}
+            error.close()
+            return _t3_activity_result("unauthorized" if error.code in (401, 403) else "unreachable")
+        except (OSError, ValueError, RecursionError):
+            return _t3_activity_result("unreachable")
         if not isinstance(snapshot, dict) or not isinstance(snapshot.get("projects"), list) \
            or not isinstance(snapshot.get("threads"), list):
-            return {"status": "unreachable", "threads": []}
+            return _t3_activity_result("unreachable")
         updated = snapshot.get("updatedAt")
+        # A v2 snapshot is current as of the read. Its individual thread
+        # timestamps measure activity, not the age of the snapshot.
+        if updated is None and snapshot.get("schemaVersion") == 2:
+            updated = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        if not isinstance(updated, str) or len(updated) > 64:
+            return _t3_activity_result("unreachable")
         try:
             updated_at = calendar.timegm(time.strptime(updated[:19], "%Y-%m-%dT%H:%M:%S"))
         except (TypeError, ValueError):
-            return {"status": "unreachable", "threads": []}
+            return _t3_activity_result("unreachable")
         stale = time.time() - updated_at > T3_ACTIVITY_STALE
         try:
             threads = normalize_t3_activity(snapshot)
-        except (AttributeError, TypeError):
-            return {"status": "unreachable", "threads": []}
-        return {"status": "stale" if stale else "ok", "updated_at": updated,
-                "threads": threads}
+        except (AttributeError, TypeError, ValueError):
+            return _t3_activity_result("unreachable")
+        return _t3_activity_result("stale" if stale else "ok", threads, updated)
     return cached("t3-activity", 3, fetch)
 
 
@@ -4099,7 +4181,7 @@ def maintenance_request(path, data=None, authenticated=True, extra_headers=None)
 if __name__ == "__main__":
     if sys.argv[1:] == ["--check-auth"]:
         local_token()
-        for path in ("/api/auth-check", "/api/graveyard"):
+        for path in ("/api/auth-check", "/api/graveyard", "/api/t3-activity"):
             try:
                 maintenance_request(path, authenticated=False)
             except urllib.error.HTTPError as error:
@@ -4111,6 +4193,13 @@ if __name__ == "__main__":
             validate_public_state(json.load(response))
         with maintenance_request("/api/auth-check") as response:
             assert response.status == 200
+        with maintenance_request("/api/t3-activity") as response:
+            raw = response.read(131073)
+            assert len(raw) <= 131072 and response.headers.get("Cache-Control") == "no-store"
+            activity = json.loads(raw)
+            assert activity["product"] == "gravedecay" and activity["api_version"] == 1
+            assert len(activity["threads"]) <= 50
+            assert activity["counts"] == _t3_activity_result(activity["status"], activity["threads"])["counts"]
         if client_api_supported():
             with maintenance_request("/api/v1/capabilities") as response:
                 capabilities = json.load(response)

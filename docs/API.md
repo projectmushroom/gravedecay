@@ -560,14 +560,30 @@ See [BENCHMARK.md](BENCHMARK.md).
 
 ## Owner-only T3 activity
 
-`GET /grave/api/t3-activity` is an owner/workspace-gated dashboard endpoint,
-not a client API. It polls a configured T3 `GET /api/orchestration/shell`
-source with a three-second cache and two-second timeout, then returns only
-thread-shell metadata (identity, model, phase, plan progress, liveness, update
-time, and deep link). It is deliberately absent from `/api/v1/summary` and
-never requests a transcript or thread-detail endpoint. Upstream auth, timeout,
-or shape failures return `unauthorized`/`unreachable` there and never delay
-`/api/state`.
+`GET /grave/api/t3-activity` supplies the dashboard and the standalone
+[Omarchy widget](CLIENTS.md). The same response is available through
+`GET /grave/api/v1/t3-activity` for direct management clients. Remote reads
+require the owner's exact Tailscale login or an authenticated workspace
+gateway. The response is private, marked `no-store`, and excluded from both
+the public summary and the plot registry.
+
+The response has `product: "gravedecay"`, `api_version: 1`, `status`, `threads`,
+`counts` and an optional `updated_at`. Each thread includes its environment,
+project, title, provider, model, phase, optional plan and liveness, update time
+and link. Loopback sources produce origin-relative links. Remote sources keep
+their configured tailnet HTTPS origin. Active threads come first, with newer
+updates first in each group. At most 50 rows fit within the 128 KiB response.
+Counts cover the returned rows. `working` includes starting runs, `attention`
+combines approval and input requests, and `active` is their sum. `failed` and
+`completed` count the remaining rows.
+
+The dashboard requests only T3's `GET /api/orchestration/shell` with protocol
+2, a two-second timeout, an 8 MiB limit, no redirects and a three-second cache.
+It uses observation time for v2 snapshots without a snapshot timestamp.
+Legacy snapshots older than 30 seconds are `stale`. Successful fresh reads
+are `ok`. Disabled, unauthorized and unreachable feeds return `disabled`,
+`unauthorized` or `unreachable` with empty rows and zero counts. Activity
+polling runs independently of `/api/state`.
 
 ## Owner-only updates
 
