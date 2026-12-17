@@ -95,6 +95,10 @@ final class FleetModel: ObservableObject {
         GravePresentation.link(host: box.candidate.dns, path: box.summary.links.dashboard)
     }
 
+    func discordModelsURL(for box: FleetBox) -> URL? {
+        GravePresentation.discordModelsLink(host: box.candidate.dns, path: box.summary.links.discord_models)
+    }
+
     func openDashboard(_ box: FleetBox) {
         guard let url = dashboardURL(for: box) else { return }
         NSWorkspace.shared.open(url)

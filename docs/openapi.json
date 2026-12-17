@@ -453,6 +453,146 @@
         "description": "Diggers on this grave (single-owner Linux). Reads digger records; POSTs only write a request into the digger's inbox, which its own unit runs. The same request ID twice is one request."
       }
     },
+    "/discord/models": {
+      "get": {
+        "operationId": "get_discord_models",
+        "summary": "GET discord/models",
+        "parameters": [
+          {
+            "name": "X-Grave-Client",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol marker, NOT authentication. Owner identity is mandatory via Tailscale Serve or local maintenance."
+          }
+        ],
+        "x-grave-contract": "1.0.0",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscordModels"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Access, validation or availability error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Workspace gateway capability refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        },
+        "description": "Owner-only channel defaults. Empty provider, model and effort inherit T3. Empty mode inherits remote approval."
+      },
+      "post": {
+        "operationId": "post_discord_models",
+        "summary": "POST discord/models",
+        "parameters": [
+          {
+            "name": "X-Grave-Client",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            },
+            "description": "Protocol marker, NOT authentication. Owner identity is mandatory via Tailscale Serve or local maintenance."
+          }
+        ],
+        "x-grave-contract": "1.0.0",
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscordModels"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Access, validation or availability error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Channel revision changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Workspace gateway capability refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscordSelection"
+              }
+            }
+          }
+        },
+        "description": "Owner-only channel defaults. Empty provider, model and effort inherit T3. Empty mode inherits remote approval."
+      }
+    },
     "/dispatch-pr": {
       "get": {
         "operationId": "get_dispatch_pr",
@@ -5013,6 +5153,128 @@
         "type": "object",
         "additionalProperties": true,
         "description": "Transitional dashboard-shaped payload; see docs/API.md. Not a structured resource contract."
+      },
+      "DiscordSelection": {
+        "type": "object",
+        "properties": {
+          "channel": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel",
+          "revision",
+          "provider",
+          "model",
+          "effort",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "DiscordModels": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "efforts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 32
+                }
+              },
+              "required": [
+                "provider",
+                "model",
+                "key",
+                "efforts"
+              ],
+              "additionalProperties": true
+            },
+            "maxItems": 512
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "project": {
+                  "type": "string"
+                },
+                "mode": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "effort": {
+                  "type": "string"
+                },
+                "options_count": {
+                  "type": "integer"
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "project",
+                "mode",
+                "provider",
+                "model",
+                "effort",
+                "options_count",
+                "revision"
+              ],
+              "additionalProperties": true
+            },
+            "maxItems": 32
+          }
+        },
+        "required": [
+          "mode",
+          "models",
+          "channels"
+        ],
+        "additionalProperties": true
       },
       "SystemResource": {
         "type": "object",

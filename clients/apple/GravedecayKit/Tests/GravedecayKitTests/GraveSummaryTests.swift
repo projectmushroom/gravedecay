@@ -103,12 +103,16 @@ final class GraveSummaryTests: XCTestCase {
         let data = sampleSummary()
         var value = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertNil(GraveSummary.decode(data)?.links.t3_setup)
-        value["links"] = ["t3_setup": "/grave/"]
+        XCTAssertNil(GraveSummary.decode(data)?.links.discord_models)
+        value["links"] = ["t3_setup": "/grave/", "discord_models": "/grave/"]
         let summary = try XCTUnwrap(GraveSummary.decode(JSONSerialization.data(withJSONObject: value)))
+        XCTAssertEqual(GravePresentation.discordModelsLink(host: "vm.tail.ts.net", path: summary.links.discord_models)?.absoluteString,
+                       "https://vm.tail.ts.net/grave/#discord-models")
         XCTAssertEqual(summary.links.t3_setup, "/grave/")
         XCTAssertEqual(GravePresentation.t3SetupLink(host: "vm.tail.ts.net", path: summary.links.t3_setup)?.absoluteString,
                        "https://vm.tail.ts.net/grave/#t3-setup")
         for path in ["//evil.example", "/term/", "/grave/?token=secret", "/grave/#token=secret"] {
+            XCTAssertNil(GravePresentation.discordModelsLink(host: "vm.tail.ts.net", path: path))
             XCTAssertNil(GravePresentation.t3SetupLink(host: "vm.tail.ts.net", path: path))
         }
     }

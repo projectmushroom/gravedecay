@@ -117,7 +117,7 @@ Gate failures use `{ok:false,error:<code>,output:<explanation>}`:
 `forbidden`, `untrusted_origin`, `client_header_required` (403),
 `unsupported_route` (404), or `unsupported` (501). Operation handlers keep their
 existing response/error bodies. Clients must check HTTP status before rendering.
-The public `summary` endpoint below is unchanged and remains without CORS.
+The public `summary` endpoint below remains without CORS.
 
 ## Client behavior and limits
 
@@ -527,6 +527,23 @@ queries, and fragments are rejected for this capability. Older summaries and
 the standalone Mac app host omits it because it does not run a local T3 service. Clients hide setup when a
 plot is unreachable; a destination still enforces its own access checks.
 
+## Discord channel models
+
+The optional `links.discord_models` summary field carries a dashboard path
+(`/`, `/grave`, or `/grave/`). Clients append the fixed `#discord-models`
+fragment on the same host. It reveals only support for the editor.
+
+Single-owner Linux and the bundled Mac host advertise owner-only
+`GET` and `POST /grave/api/v1/discord/models`. GET returns the global mode,
+local model and effort catalog and channel rows with revisions. No setup
+returns empty lists. POST accepts exactly `channel`, `revision`, `provider`,
+`model`, `effort`, `mode` as strings in at most 4096 bytes. Empty model fields
+inherit the project default. Empty mode inherits the global mode, otherwise
+use `ask` or `auto`. A successful save returns the updated GET representation.
+Invalid choices return 400 and a stale or removed channel returns 409.
+Reload before retrying. The API cannot add projects, change global mode,
+edit the allowlist or read the bot token.
+
 ## Owner-only Graveyard overview
 
 `GET /grave/api/graveyard` returns `{state, plots, checked_at, limited}`.
@@ -673,7 +690,7 @@ The dashboard renders a read-only vitals panel for this response, including
 when an already-open owner page loses access.
 
 Authorized owner and local maintenance responses keep their existing schema.
-The stable `/api/v1/summary` contract is unchanged. Private reads, mutations,
+The stable `/api/v1/summary` accepts optional links. Private reads, mutations,
 files, CSRF checks, and multi-user backend capabilities retain their separate
 gates. Linux/macOS companion `--check-auth` and the native Mac host doctor
 validate the live denied-viewer schema. Apply the update through the normal

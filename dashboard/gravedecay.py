@@ -155,13 +155,13 @@ def owner_request(headers):
 # checked on every request. Workspace delegation needs a separate contract.
 CLIENT_TRUST_PATH = os.path.join(GRAVE_ROOT, "config", "secrets", "dashboard-trusted-origins.json")
 CLIENT_ROUTES = {
-    "GET": frozenset(("state", "settings", "capabilities", "t3-activity",
+    "GET": frozenset(("discord/models", "state", "settings", "capabilities", "t3-activity",
                       "admin/benchmark", "admin/releases", "admin/update-status",
                       "files", "download", "agent-log", "dispatch-pr", "operations", "openapi.json", "keeper", "keeper/memory",
                       "diggers", "diggers/conversation",
                       "resources/system", "resources/services", "resources/containers", "resources/sessions",
                       "resources/repositories", "resources/preferences")),
-    "POST": frozenset(("settings", "admin/benchmark", "admin/upgrade", "admin/update-check",
+    "POST": frozenset(("discord/models", "settings", "admin/benchmark", "admin/upgrade", "admin/update-check",
                        "action", "action-stream", "fs", "upload", "session-kill",
                        "session-resume", "session-capture", "agent-job-cancel",
                        "linear-issue", "linear-dispatch", "notify-test", "operations", "resources/preferences",
@@ -215,6 +215,11 @@ def client_routes():
                   for method, paths in routes.items()}
         if MACOS_AGENTS:
             routes["POST"].append("action-stream")
+    for method, paths in routes.items():
+        if discord_remote is None:
+            routes[method] = [p for p in paths if p != "discord/models"]
+        elif MACOS_NATIVE:
+            paths.append("discord/models")
     if not MACOS_NATIVE:
         routes["POST"] = [p for p in routes["POST"] if p != "admin/update-check"]
     if MACOS and not MACOS_AGENTS:
@@ -459,6 +464,19 @@ OPERATION_PATH = os.path.join(GRAVE_ROOT, "config", "secrets", "operations")
 ACTION_LOCK = (operations.ActionLock(os.path.join(OPERATION_PATH, "action.lock"))
                if client_api_supported() and not MACOS else threading.Lock())
 OPERATIONS = operations.Store(OPERATION_PATH, ACTION_LOCK)
+
+
+# Only hosts shipping the remote may expose the owner-only model picker.
+discord_remote = None
+if client_api_supported() and (not MACOS or MACOS_NATIVE) and TMUX_SOCKET == "agents":
+    _directory = os.path.dirname(os.path.abspath(__file__))
+    _remote = os.path.join(_directory, "t3-discord.py")
+    if os.path.basename(_directory) == "dashboard":
+        _remote = os.path.join(os.path.dirname(_directory), "libexec", "t3-discord.py")
+    if os.path.isfile(_remote):
+        _spec = importlib.util.spec_from_file_location("grave_discord", _remote)
+        discord_remote = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(discord_remote)
 
 
 def keeper_supported():
@@ -1317,6 +1335,8 @@ def _summary_links():
     boring: it is consumed by native clients and must not expose configured
     app tiles or user-supplied URLs."""
     links = {"dashboard": (BASE or "") + "/"}
+    if discord_remote is not None:
+        links["discord_models"] = links["dashboard"]
     if not PORTABLE and (not MACOS or any(a.get("url") == "/net/" for a in APPS)):
         links["network"] = "/net/"
     if not MACOS or MACOS_AGENTS:
@@ -1478,9 +1498,10 @@ def graveyard_summary(raw):
         t3 = value["health"].get("t3")
         result["health"]["t3"] = t3 if t3 in T3_SERVICE_STATES else "unknown"
         # Setup is a dashboard hand-off, never a token or remote action URL.
-        setup = value["links"].get("t3_setup")
-        if setup in ("/", "/grave", "/grave/"):
-            result["links"]["t3_setup"] = setup
+        for key in ("t3_setup", "discord_models"):
+            setup = value["links"].get(key)
+            if setup in ("/", "/grave", "/grave/"):
+                result["links"][key] = setup
         return result
     except (ValueError, TypeError):
         return None
@@ -3429,12 +3450,29 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             ACTION_LOCK.release()
 
+    def _discord_models(self):
+        try:
+            if self.command == "POST":
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= 4096:
+                    raise ValueError("Invalid channel settings size.")
+                discord_remote.update_channel(json.loads(self.rfile.read(size)))
+            self._send(200, json.dumps(discord_remote.model_view()))
+        except discord_remote.Conflict as error:
+            self._client_error(409, "conflict", str(error))
+        except (ValueError, RecursionError):
+            self._client_error(400, "invalid", "Check the Discord configuration, channel and model choices.")
+        except OSError:
+            self._client_error(503, "unavailable", "Cannot access Discord settings on this grave.")
+
     def do_GET(self):
         p = self._route()
         if p is None:
             return
         if self._backend_forbidden(p):
             return
+        if self._client_authorized and p == "/api/discord/models":
+            return self._discord_models()
         if p == "/api/client-trust":
             if not client_api_supported():
                 self._send(501, '{"error":"unsupported"}'); return
@@ -3733,6 +3771,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self._backend_forbidden(p):
             return
+        if self._client_authorized and p == "/api/discord/models":
+            return self._discord_models()
         if p == "/api/client-trust":
             if not client_api_supported():
                 self._send(501, '{"error":"unsupported"}'); return
@@ -4133,6 +4173,10 @@ if __name__ == "__main__":
                 assert preferences["kind"] == "preferences" and preferences["status"] == "ready"
                 assert set(preferences["data"]["values"]) == set(api_contract.PREFERENCE_KEYS)
                 api_contract.validate_preferences(preferences["data"]["values"])
+            if discord_remote is not None:
+                assert all("discord/models" in capabilities["routes"][m] for m in ("GET", "POST"))
+                with maintenance_request("/api/v1/discord/models") as response:
+                    assert isinstance(json.load(response)["channels"], list), "Discord channel settings unreadable"
             if not MACOS:
                 assert "operations" in capabilities["routes"]["GET"]
                 assert "operations" in capabilities["routes"]["POST"]

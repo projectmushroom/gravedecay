@@ -234,6 +234,10 @@ app updater is responding and reports the installed bundle version.
 The app's host also carries the Discord remote for T3 Code
 ([DISCORD.md](DISCORD.md)): off until you set it up with the bundled
 `NativeHost/discord` command, it then drives the T3 Code desktop app.
+Open **Discord Models** on the hosted Mac or a reachable grave to edit
+[channel defaults](DISCORD.md#picking-a-model) in its owner dashboard.
+The menu bar and native management views use the same dashboard.
+Update the hosting app to get the editor and Discord commands together.
 
 T3 and the web terminal are not installed or started
 by the standalone app; the classic `--agents` installation remains available

@@ -18,6 +18,10 @@ function setupPath(value) {
     return ["/", "/grave", "/grave/"].indexOf(value) >= 0 ? value + "#t3-setup" : ""
 }
 
+function discordPath(value) {
+    return ["/", "/grave", "/grave/"].indexOf(value) >= 0 ? value + "#discord-models" : ""
+}
+
 function candidates(status) {
     var nodes = []
     if (!status || typeof status !== "object") return nodes
@@ -52,6 +56,7 @@ function summary(raw) {
         })
         ;["dashboard", "t3", "terminal", "network"].forEach(function(key) { var path = safePath(value.links[key]); if (path) clean.links[key] = path })
         clean.health.t3 = ["running", "stopped", "starting", "failed", "unknown", "not-configured"].indexOf(value.health.t3) >= 0 ? value.health.t3 : "unknown"
+        if (discordPath(value.links.discord_models)) clean.links.discord_models = value.links.discord_models
         if (setupPath(value.links.t3_setup)) clean.links.t3_setup = value.links.t3_setup
         return clean
     } catch (_) { return null }

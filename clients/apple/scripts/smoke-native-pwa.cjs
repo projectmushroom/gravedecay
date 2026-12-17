@@ -56,6 +56,8 @@ const assert = require('node:assert/strict');
       return { start: new URL(data.start_url, url).pathname, scope: data.scope, display: data.display };
     });
     assert.deepEqual(manifest, { start: '/grave/', scope: '/', display: 'standalone' });
+    await page.goto('https://native-host.test/grave/#discord-models');
+    await page.locator('#discord-info').filter({ hasText: 'NativeHost/discord' }).waitFor();
     assert.deepEqual(pageErrors, []);
     console.log('Packaged native host: iPhone WebKit dashboard, state, network link and PWA manifest passed.');
   } finally {

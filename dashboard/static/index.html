@@ -204,6 +204,12 @@ body.gaming #foot{display:none}
 .dim2{color:var(--muted)}
 /* settings */
 #gc-box2{border-color:#4a2222}
+#discord-models .setrow[hidden]{display:none}
+#discord-models .setrow label{flex:0 0 145px}
+#discord-models select{min-width:0;max-width:100%;flex:1 1 200px}
+#discord-models button{min-height:44px}
+#discord-models{scroll-margin-top:12px}
+#discord-models p{overflow-wrap:anywhere;font-size:13px;line-height:1.5}
 .setrow{display:flex;gap:8px;align-items:center;margin:7px 0;flex-wrap:wrap;font-size:13px}
 .setrow input,.setrow select{background:var(--inset);border:1px solid var(--hairline);
   color:var(--ink);border-radius:0;padding:7px 9px;min-width:0;max-width:100%;
@@ -646,6 +652,24 @@ body.remote-pending #panels,body.remote-pending #launcher,body.remote-pending #a
     </select>
   </div>
 
+  <!-- Keep asynchronously loaded channel settings below the T3 pairing target. -->
+  <section id="discord-models" hidden aria-labelledby="discord-title">
+    <div class="sethead" id="discord-title" tabindex="-1">Discord · channel defaults</div>
+    <p class="dim" id="discord-info"></p>
+    <div id="discord-editor" hidden>
+      <div class="setrow"><label for="discord-channel">Project · channel ID</label><select id="discord-channel"></select></div>
+      <div class="setrow"><label for="discord-provider">Provider</label><select id="discord-provider"></select></div>
+      <div class="setrow"><label for="discord-model">Model</label><select id="discord-model"></select></div>
+      <div class="setrow"><label for="discord-effort">Reasoning effort</label><select id="discord-effort"></select></div>
+      <div class="setrow"><label for="discord-mode">Approval</label><select id="discord-mode"></select></div>
+      <p class="dim" id="discord-hint"></p>
+      <p id="discord-warning" hidden>Automatic mode lets everyone on the allowlist start work as the appliance owner without approval.</p>
+      <div class="setrow"><button class="mini" id="discord-save">Save channel</button>
+        <button class="mini" id="discord-reload">Reload</button></div>
+    </div>
+    <p id="discord-status" role="status"></p>
+  </section>
+
   <div class="sethead">Integrations</div>
   <div class="setrow"><span class="setlabel">Linear API key <span id="linear-state"></span></span>
     <input type="password" id="set-linear" placeholder="lin_api_… (leave empty to keep)" size="24">
@@ -1032,7 +1056,10 @@ function rememberPlots(){
 }
 function plotLink(plot,key){
   const path=plot.summary.links[key];
-  if(key==='t3_setup')return ['/','/grave','/grave/'].includes(path)?`https://${plot.dns}${path}#t3-setup`:null;
+  if(key==='discord_models'||key==='t3_setup'){
+    const hash=key==='discord_models'?'#discord-models':'#t3-setup';
+    return ['/','/grave','/grave/'].includes(path)?`https://${plot.dns}${path}${hash}`:null;
+  }
   return ['/','/grave','/grave/','/term','/term/','/net','/net/'].includes(path)?`https://${plot.dns}${path}`:null;
 }
 const PLOT_COLORS=['#e8b44c','#78b7ef','#c399ed','#64c9b0','#f194b0','#b3c875','#e89b6b'];
@@ -1070,7 +1097,7 @@ function renderGraveyard(message,checking=graveyardChecking){
       // uses the installed browser's handoff (iOS Safari View Controller).
       // Never iframe a remote dashboard or copy credentials between plots.
       const remote=new URL(url).origin!==location.origin;
-      return `<a href="${esc(url)}" target="_self" rel="noreferrer" data-plot-action="${key}"${key==='dashboard'?' class="plot-primary"':''}>${{dashboard:here?'Dashboard':'Open grave',t3:'T3',t3_setup:'Set up T3',terminal:'Terminal',network:'Network'}[key]}${remote?'<span aria-label="another grave">↗</span>':''}</a>`;
+      return `<a href="${esc(url)}" target="_self" rel="noreferrer" data-plot-action="${key}"${key==='dashboard'?' class="plot-primary"':''}>${{dashboard:here?'Dashboard':'Open grave',t3:'T3',t3_setup:'Set up T3',discord_models:'Discord models',terminal:'Terminal',network:'Network'}[key]}${remote?'<span aria-label="another grave">↗</span>':''}</a>`;
     };
     const percent=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100?`${Math.round(n)}%`:'—';
     const status=checking?'Checking connection…':!p.reachable?'Unreachable':`Reachable${problems?` · ${problems} problem${problems===1?'':'s'}`:''}${['failed','stopped','starting'].includes(s.health.t3)?` · T3 ${s.health.t3}`:''}`;
@@ -1084,7 +1111,7 @@ function renderGraveyard(message,checking=graveyardChecking){
         <p>${esc(plotConnection(p,checking))}</p>
         ${!checking&&p.reachable?`<p class="dim">CPU ${percent(s.resources.cpu_pct)} · Memory ${percent(s.resources.memory_pct)} · Disk ${percent(s.resources.disk_pct)}</p>`:''}
         <p class="dim">${!checking&&p.reachable?`${esc(s.activity.sessions_live??'—')} live sessions · ${esc(problems)} problems`:`Last seen ${age<1?'just now':age<60?age+'m ago':Math.floor(age/60)+'h ago'}`}</p>
-        <div class="plot-links">${!checking&&p.reachable?`<a href="${esc(managementURL(plotLink(p,'dashboard')))}" data-plot-action="manage">Manage here</a>`:''}${link('terminal')}${link('network')}${link('t3_setup')}${!checking&&!p.reachable?`<button data-forget-plot="${esc(p.id)}" data-plot-action="forget">Forget plot</button>`:''}</div>
+        <div class="plot-links">${!checking&&p.reachable?`<a href="${esc(managementURL(plotLink(p,'dashboard')))}" data-plot-action="manage">Manage here</a>`:''}${link('terminal')}${link('network')}${link('t3_setup')}${link('discord_models')}${!checking&&!p.reachable?`<button data-forget-plot="${esc(p.id)}" data-plot-action="forget">Forget plot</button>`:''}</div>
       </div></article>`;
   }).join('');
   filterGraveyard();
@@ -1477,7 +1504,7 @@ function renderOverview(s){
   panelSummary('docker',s.docker?.error||`${containers.length} containers · ${unhealthy.length} need attention`,!!s.docker?.error||unhealthy.length);
   panelSummary('journal',(s.journal||[]).length?`${s.journal.length} journal lines · past 24 hours`:'No journal errors · run doctor for a full check',(s.journal||[]).length);
   panelSummary('actions',latestGraveRelease?`${latestGraveRelease} available`:'Check releases & restart controls');
-  $('connections-summary').textContent=`Linear ${li.configured?'connected':'not connected'}${portableCompanion?'':' · T3 & provider setup'}`;
+  $('connections-summary').textContent=`Linear ${li.configured?'connected':'not connected'}${portableCompanion?'':' · T3 & provider setup'}${clientCapabilities?.routes.GET.includes('discord/models')?' · Discord':''}`;
   $('notifications-summary').textContent=notifyInfo?`${notifyInfo.push?.devices?.length||0} push devices · ${notifyInfo.ntfy?'relay configured':'no relay'}`:'Not configured';
   $('machine-summary').textContent=`${s.gamewatch?.on?'Gaming features on':'Developer mode'} · keepalive ${s.keepalive?.on?'on':'off'}`;
   document.querySelector('[data-settings="notifications"]').hidden=!s.notify||macosCompanion||portableCompanion;
@@ -2571,6 +2598,7 @@ function openSettings(section='connections',returnTo=document.activeElement){
   $('sec-notify').style.display=notifyInfo?'block':'none';
   p.style.display='block';p.scrollTop=0;lockBody();$('settings-x').focus({preventScroll:true});
   if(settingsSection==='dashboard')loadPreferenceResource(preferenceLoad);
+  if(settingsSection==='connections')loadDiscord(preferenceLoad,location.hash==='#discord-models');
 }
 async function loadPreferenceResource(load){
   preferenceMode='loading';$('save-set').disabled=true;
@@ -2619,7 +2647,99 @@ async function savePreferenceResource(){
     if(load===preferenceLoad)$('set-msg').textContent='Save response unavailable. Reopen preferences to check what was saved. '+e.message;
   }finally{if(load===preferenceLoad)$('save-set').disabled=false;}
 }
+async function loadDiscord(load,focus=false,selected=''){
+  const section=$('discord-models'),editor=$('discord-editor'),status=$('discord-status');
+  const channel=$('discord-channel'),provider=$('discord-provider'),model=$('discord-model'),
+    effort=$('discord-effort'),mode=$('discord-mode'),save=$('discord-save');
+  section.hidden=true;editor.hidden=true;status.textContent='';
+  const current=()=>load===preferenceLoad;
+  async function request(body){
+    const options={signal:AbortSignal.timeout(15000),headers:{'X-Grave-Client':'1','Content-Type':'application/json'},cache:'no-store'};
+    if(body)Object.assign(options,{method:'POST',body:JSON.stringify(body)});
+    const r=await apiFetch(remoteGrave?'api/discord/models':'api/v1/discord/models',options);
+    const data=await r.json();
+    if(!r.ok)throw new Error(data.output||'Discord settings unavailable.');
+    return data;
+  }
+  function reveal(){
+    section.hidden=false;
+    if(focus){$('discord-title').focus({preventScroll:true});section.scrollIntoView({block:'start'});}
+  }
+  try{
+    const info=await capabilities();
+    if(!current())return;
+    if(!['GET','POST'].every(m=>info.routes[m].includes('discord/models'))){
+      if(focus){$('discord-info').textContent='This grave does not support Discord settings.';reveal();}
+      return;
+    }
+    $('discord-info').textContent='Reading Discord channels…';reveal();
+    let data=await request();
+    if(!current())return;
+    if(!data.channels.length){
+      $('discord-info').textContent='No channels yet. Run '+(info.platform==='macos'?'the bundled NativeHost/discord':'grave discord')+' setup <owner-id> <channel-id> <project> on this grave, then reopen settings.';
+      return;
+    }
+    $('discord-info').textContent='Remote '+data.mode+' · Model changes apply to new conversations. Replies keep their thread model. Save each channel separately.';
+    const fill=(el,rows,value)=>{el.replaceChildren(...rows.map(([id,label])=>new Option(label,id)));if(rows.some(r=>r[0]===value))el.value=value;};
+    const spot=()=>data.channels.find(c=>c.id===channel.value);
+    const choices=()=>data.models.filter(m=>m.provider===provider.value);
+    const chosen=()=>choices().find(m=>m.model===model.value);
+    function renderEffort(){
+      const item=chosen(),same=provider.value===spot().provider&&model.value===spot().model;
+      const levels=item?.efforts||[];
+      const saved=same?spot().effort:'';
+      fill(effort,[['','Provider default'],...levels.map(x=>[x,x]),...(saved&&!levels.includes(saved)?[[saved,saved+' (saved)']]:[])],saved);
+      effort.parentElement.hidden=!provider.value||(!levels.length&&!saved);
+      $('discord-hint').textContent=!provider.value?'Set a default in T3 for this project before using inheritance.':
+        !item?'Saved choice is missing from the local catalog. Pick an available model or inherit.':
+        !same&&spot().options_count?'Changing models clears the previous model’s options.':'Models come from the local catalog. Check provider access in T3.';
+      save.disabled=!!provider.value&&(!item||!!effort.value&&!levels.includes(effort.value));
+    }
+    function renderModels(){
+      const rows=choices().map(m=>[m.model,m.model]);
+      if(provider.value===spot().provider&&spot().model&&!rows.some(r=>r[0]===spot().model))rows.push([spot().model,spot().model+' (saved)']);
+      fill(model,rows,provider.value===spot().provider?spot().model:'');
+      model.parentElement.hidden=!provider.value;
+      renderEffort();
+    }
+    function renderWarning(){
+      $('discord-warning').hidden=(mode.value||data.mode)!=='auto';
+    }
+    function renderChannel(){
+      const s=spot();
+      const providers=[...new Set([...data.models.map(m=>m.provider),s.provider].filter(Boolean))];
+      fill(provider,[['','Inherit project default'],...providers.map(x=>[x,x])],s.provider);
+      fill(mode,[['','Use remote setting ('+data.mode+')'],['ask','Ask owner'],['auto','Automatic']],s.mode);
+      renderModels();renderWarning();
+      if(!data.models.length){$('discord-hint').textContent='No model catalog found. Open T3 on this grave to refresh it.';}
+    }
+    fill(channel,data.channels.map(c=>[c.id,c.project+' · '+c.id]),selected);
+    editor.hidden=false;renderChannel();
+    channel.onchange=()=>{status.textContent='';renderChannel();};
+    provider.onchange=()=>{status.textContent='';renderModels();};
+    model.onchange=()=>{status.textContent='';renderEffort();};
+    effort.onchange=()=>{status.textContent='';save.disabled=!!provider.value&&(!chosen()||!!effort.value&&!chosen().efforts.includes(effort.value));};
+    mode.onchange=()=>{status.textContent='';renderWarning();};
+    $('discord-reload').onclick=()=>loadDiscord(load,false,channel.value);
+    save.onclick=async()=>{
+      const body={channel:channel.value,revision:spot().revision,provider:provider.value,model:model.value,effort:effort.value,mode:mode.value};
+      editor.inert=true;status.textContent='Saving…';
+      try{
+        const result=await request(body);
+        if(!current())return;
+        data=result;renderChannel();status.textContent='Channel saved.';
+      }catch(e){if(current())status.textContent=e.message+' Reload to check the current settings.';}
+      finally{if(current())editor.inert=false;}
+    };
+    editor.inert=false;
+  }catch(e){
+    if(current()&&(focus||!section.hidden)){$('discord-info').textContent=e.message;reveal();}
+  }
+}
 function openT3Setup(){
+  if(location.hash==='#discord-models'&&cfg){
+    openSettings();history.replaceState(null,'',location.pathname+location.search);return;
+  }
   if(location.hash!=='#t3-setup'||!cfg||macosCompanion&&!document.body.classList.contains('macagents'))return;
   history.replaceState(null,'',location.pathname+location.search);
   openSettings();

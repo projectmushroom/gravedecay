@@ -8,6 +8,7 @@ on:
     branches: [master]
     paths:
       - "dashboard/**"
+      - "libexec/t3-discord.py"
       - "web/**"
       - "tests/browser/**"
       - "package.json"
@@ -17,6 +18,7 @@ on:
   pull_request:
     paths:
       - "dashboard/**"
+      - "libexec/t3-discord.py"
       - "web/**"
       - "tests/browser/**"
       - "package.json"

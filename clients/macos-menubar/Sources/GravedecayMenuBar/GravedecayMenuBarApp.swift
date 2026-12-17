@@ -43,6 +43,7 @@ private struct FleetMenu: View {
                         }
                         Text("Sessions \(box.summary.activity.sessions_live) live / \(box.summary.activity.sessions_frozen) frozen · \(box.summary.health.services_failed) failed services · \(box.summary.health.containers_problem) container problems")
                             .foregroundStyle(box.summary.problems > 0 ? .orange : .secondary)
+                        if let url = fleet.discordModelsURL(for: box) { Link("Discord Models", destination: url) }
                         if fleet.dashboardURL(for: box) != nil { Button("Open Dashboard") { fleet.openDashboard(box) } }
                     }
                     Divider()
