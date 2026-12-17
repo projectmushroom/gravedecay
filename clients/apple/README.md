@@ -23,11 +23,6 @@ brew install xcodegen
 make project          # → Gravedecay.xcodeproj, open it in Xcode
 ```
 
-CI and release builds use the same checksum-verified Universal 2 XcodeGen
-archive (`scripts/prepare-xcodegen.sh`). The Intel CI runner uses conda-forge
-for its isolated ttyd test fixture. Both Mac runners exercise a real
-origin-checking terminal on loopback. The fixture stays out of the app bundle.
-
 Embedded-tailnet build (needs Go, clones + builds tailscale/libtailscale):
 
 ```sh
@@ -133,6 +128,13 @@ docker run --rm -v "$PWD/GravedecayKit:/pkg" -w /pkg swift:6.0 swift test
 
 CI (`.github/workflows/apple.yml`) runs the package tests on Linux + macOS
 and builds both app targets unsigned. The release app is Universal 2.
+CI and release builds share a checksum-verified Universal 2 XcodeGen archive
+(`scripts/prepare-xcodegen.sh`). Both Mac runners test a real loopback
+`ttyd`. Apple Silicon uses Homebrew for this fixture. Intel uses an isolated
+micromamba environment from `scripts/ttyd-osx-64.lock`. To refresh
+the fixture, resolve `ttyd` for `osx-64` on conda-forge, export the explicit
+package URLs with SHA-256 hashes, and verify the transport test on Intel.
+These tools are used only during CI.
 
 ```sh
 make project

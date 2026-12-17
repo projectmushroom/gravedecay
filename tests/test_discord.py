@@ -45,6 +45,12 @@ if verb == "start":
     print(json.dumps({"threadId": f"T{len(turns)}", "projectId": "P", "runId": run}))
 elif verb == "send":
     print(json.dumps({"threadId": args[-2], "runId": run, "delivery": "started"}))
+elif verb == "configure":
+    if "--model" in args:
+        (home / "selection").write_text(json.dumps({"instanceId": args[args.index("--provider") + 1],
+            "model": args[args.index("--model") + 1], "options": [
+                dict(zip(["id","value"], args[i+1].split("=",1))) for i,k in enumerate(args) if k == "--option"]}))
+    print((home / "selection").read_text())
 elif verb == "show":
     canned = json.loads((home / "t3.show").read_text()) if (home / "t3.show").exists() else {}
     mine = [n for n, c in enumerate(turns, 1) if (f"T{n}" if c["argv"][1] == "start" else c["argv"][-2]) == args[-1]]
@@ -98,6 +104,10 @@ class FakeDiscord:
                 reply = {}
                 if self.path.endswith("/gateway/bot"):
                     reply = {"url": f"ws://127.0.0.1:{fake.listener.getsockname()[1]}"}
+                elif self.command == "GET" and self.path.endswith("/commands"):
+                    reply = []
+                elif self.command == "POST" and self.path.endswith("/commands"):
+                    reply = {"id": "123456789012345678"}
                 elif self.path.endswith("/applications/@me"):
                     reply = {"flags": fake.flags}
                 elif self.command == "POST" and self.path.endswith("/messages"):
@@ -108,7 +118,7 @@ class FakeDiscord:
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-            do_GET = do_POST = do_PUT = answer
+            do_GET = do_POST = do_PUT = do_PATCH = answer
 
         self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
@@ -534,7 +544,8 @@ class GatewayTests(Remote):
         self.mod.CONFIG.chmod(0o600)
         self.mod.STOP.set()
         self.bot.sock.sock.shutdown(socket.SHUT_RDWR)
-        self.until(lambda: self.bot.sock is None, "the bot to stop")
+        # The gateway writes a final heartbeat after disconnecting its socket.
+        self.until(lambda: not self.threads[1].is_alive(), "the gateway to stop")
         self.mod.write(self.mod.STATUS, json.dumps({"connected": True, "heartbeat": time.time() - 600}))
         self.mod.TOKEN.unlink()
         lines = self.mod.check()
@@ -556,6 +567,83 @@ class FatalTests(Remote):
         self.mod.write(self.mod.TOKEN, "n" * 60 + "\n")
         self.until(lambda: self.bot.health["connected"], "the new token to connect")
         self.assertEqual(self.fake.ops[-1]["d"]["token"], "n" * 60)
+
+
+class ModelTests(Remote):
+    def setUp(self):
+        super().setUp()
+        self.until(lambda: self.bot.model_command_id, "model command registration")
+        self.mod.write(self.mod.BASE / "userdata/model-manifest.json", json.dumps({"manifest": {"providers": {
+            "claudeAgent": {"models": [{"slug": "deep", "profile": "p"}], "profiles": {"p": {
+                "capabilities": {"optionDescriptors": [{"id": "effort", "options": [{"id": "low"}, {"id": "high"}]}]}}}}
+        }}}))
+
+    def slash(self, user, options, kind=2, channel=CHANNEL, focused=None):
+        token = "private" + str(self.fake.seq)
+        self.fake.dispatch("INTERACTION_CREATE", {"type": kind, "id": str(self.fake.seq), "token": token,
+            "application_id": BOT, "channel_id": channel, "member": {"user": {"id": user}},
+            "data": {"name": "model", "id": "123456789012345678",
+                     "options": [{"name": k, "value": v, "focused": k == focused} for k, v in options.items()]}})
+        callback = self.until(lambda: self.fake.sent("POST", f"/{token}/callback"), "model callback")[0][2]
+        if callback["type"] != 5:
+            return callback["data"]
+        self.assertEqual(callback["data"]["flags"], 64)
+        answer = self.until(lambda: self.fake.sent("PATCH", f"/{token}/messages/@original"), "deferred answer")[0][2]
+        self.assertNotIn(token, self.mod.AUDIT.read_text())
+        return answer
+
+    def test_slash_registration_autocomplete_and_channel_defaults(self):
+        calls = self.until(lambda: self.fake.sent("POST", f"/applications/{BOT}/commands"), "registration")
+        self.assertEqual(calls[0][2]["name"], "model")
+        self.assertEqual(self.slash(PAL, {"model": "dee"}, 4, focused="model")["choices"][0]["value"], "claudeAgent:deep")
+        self.assertEqual(self.slash(STRANGER, {"model": ""}, 4, focused="model")["choices"], [])
+        self.assertEqual(self.slash(PAL, {}, channel=ELSEWHERE)["flags"], 64)
+        self.assertIn("inherit", self.slash(PAL, {})["content"])
+        change = {"action": "default", "model": "claudeAgent:deep", "effort": "low"}
+        self.assertIn("Only the owner", self.slash(PAL, change)["content"])
+        self.assertIn("catalog", self.slash(OWNER, dict(change, effort="invalid"))["content"])
+        self.assertEqual(self.mod.load(), config())
+        self.assertIn("deep", self.slash(OWNER, change)["content"])
+        self.assertEqual(self.t3_calls(), [])
+        self.assertEqual(self.bot.state["turns"], [])
+        self.answered(self.fake.say(PAL, "hello"))
+        self.assertEqual(self.t3_calls()[0]["argv"][-8:-2], ["--provider", "claudeAgent", "--model", "deep", "--option", "effort=low"])
+        self.assertIn("inherit", self.slash(OWNER, {"action": "default", "model": "inherit"})["content"])
+        self.assertEqual(self.mod.load(), config())
+
+    def test_thread_switch_targets_only_known_channel_reply_and_keeps_context(self):
+        self.answered(self.fake.say(PAL, "hello"))
+        ref = next(iter(self.bot.state["messages"]))
+        change = {"action": "set", "model": "claudeAgent:deep", "effort": "high", "reply": ref}
+        self.assertIn("bot reply", self.slash(PAL, dict(change, reply="1"))["content"])
+        self.assertIn("starter", self.slash(ORACLE, change)["content"])
+        self.mod.write(self.mod.CONFIG, json.dumps(config(mode="ask", channels={CHANNEL: {"project": "app"}, ELSEWHERE: {"project": "app"}})))
+        self.assertIn("starter", self.slash(PAL, change)["content"])
+        self.assertIn("bot reply", self.slash(OWNER, change, channel=ELSEWHERE)["content"])
+        self.assertEqual(self.t3_calls("configure"), [])
+        self.assertIn("high", self.slash(OWNER, dict(change, reply=f"https://discord.com/channels/1/{CHANNEL}/{ref}"))["content"])
+        self.assertEqual(self.t3_calls("configure")[0]["argv"][5:], ["--provider", "claudeAgent", "--model", "deep", "--option", "effort=high", "T1"])
+        self.assertEqual(self.answered(self.fake.say(OWNER, "/model", ref=ref)), {"✅"})
+        self.assertIn("high", self.fake.posts()[-1]["content"])
+        self.assertEqual(self.answered(self.fake.say(ORACLE, "/model", bot=True)), {"⛔"})
+        self.mod.write(self.mod.CONFIG, json.dumps(config()))
+        self.assertEqual(self.answered(self.fake.say(PAL, "/model set claudeAgent:deep low", ref=ref)), {"✅"})
+        self.assertEqual(len(self.bot.state["turns"]), 1)
+        self.assertEqual(self.mod.load()["channels"][CHANNEL], {"project": "app"})
+        last = list(self.bot.state["messages"])[-1]
+        self.answered(self.fake.say(OWNER, "again", ref=last))
+        self.assertEqual(self.t3_calls("send")[0]["argv"][-2:], ["T1", "-"])
+
+    def test_registration_leaves_existing_unrelated_command_alone(self):
+        event = {"type": 2, "data": {"name": "model", "id": "other"}}
+        with unittest.mock.patch.object(self.bot, "model_interaction") as handle:
+            self.bot.interaction(event)
+            handle.assert_not_called()
+        with unittest.mock.patch.object(self.bot, "rest", return_value=[{"name": "model", "description": "different bot"}]) as rest:
+            self.bot.register_model(BOT)
+            rest.assert_called_once_with("GET", f"/applications/{BOT}/commands")
+            self.assertIn("already exists", self.bot.command_error)
+            self.assertIsNone(self.bot.model_command_id)
 
 
 class ConfigTests(unittest.TestCase):

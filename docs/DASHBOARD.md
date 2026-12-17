@@ -73,6 +73,11 @@ place of a verdict.
 
 The separate gear and duplicate settings update entry are removed. Pairing,
 T3 Connect and provider authentication live in **Connections & integrations**.
+On supported owner dashboards, **Discord** in the same view sets the
+provider, model, reasoning effort and approval mode per configured channel.
+Use **Save channel** before switching. The **Discord models** shortcut
+opens `#discord-models` on the selected grave. See [Discord](DISCORD.md#picking-a-model)
+for conversation overrides and setup.
 Gaming, boot mode, auto-throttle and keepalive live in **Machine behavior**.
 Launcher behavior, widget visibility/order and polling live in **Dashboard
 preferences**. Push enrollment applies to this device; notification event and

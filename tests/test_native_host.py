@@ -88,7 +88,10 @@ class NativeHostTests(unittest.TestCase):
             self.assertEqual(response.headers['Service-Worker-Allowed'], '/')
         with self.request(port, '/grave/api/v1/summary') as response:
             first = json.load(response)
-            self.assertEqual(first['links'], {'dashboard': '/grave/', 'network': '/net/'})
+            expected = {'dashboard': '/grave/', 'network': '/net/'}
+            if os.environ.get('GRAVEDECAY_TEST_APP'):
+                expected['discord_models'] = '/grave/'
+            self.assertEqual(first['links'], expected)
         with self.request(port, '/api/state') as response:
             state = json.load(response)
             self.assertEqual(state['access'], 'read-only')
@@ -155,6 +158,15 @@ class NativeHostTests(unittest.TestCase):
                     time.sleep(0.1)
         child, ready = self.start()   # a remote that is on but cannot connect never blocks the host
         self.assertEqual(mode(), 'auto')
+        with self.request(ready['port'], '/grave/api/v1/summary') as response:
+            self.assertEqual(json.load(response)['links']['discord_models'], '/grave/')
+        headers = {'Tailscale-User-Login': 'owner@example.test', 'X-Grave-Client': '1'}
+        with self.request(ready['port'], '/grave/api/v1/discord/models', headers) as response:
+            row = json.load(response)['channels'][0]
+            self.assertEqual(row['project'], '/tmp')
+        change = dict(channel=row['id'], revision=row['revision'], mode='ask', provider='', model='', effort='')
+        with self.request(ready['port'], '/grave/api/v1/discord/models', headers, json.dumps(change).encode()) as response:
+            self.assertEqual(json.load(response)['channels'][0]['mode'], 'ask')
         doctor = self.command + ['--port', str(ready['port']), '--network-port', str(ready['network_port']), '--check']
         failed = subprocess.run(doctor, env=self.environment, capture_output=True, text=True, timeout=30)
         self.assertNotEqual(failed.returncode, 0)

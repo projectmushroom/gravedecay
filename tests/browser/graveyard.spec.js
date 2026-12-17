@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 // Route fixtures must also intercept requests after the PWA claims the page.
 test.use({ serviceWorkers: 'block' });
 
-const plot = (id, platform = 'linux', links = { dashboard: '/grave/', t3: '/', terminal: '/term/', t3_setup: '/grave/' }) => ({
+const plot = (id, platform = 'linux', links = { dashboard: '/grave/', t3: '/', terminal: '/term/', t3_setup: '/grave/', discord_models: '/grave/' }) => ({
   id, dns: `${id}.tail.ts.net`, name: id === 'mac' ? 'My Mac' : 'My VM', lastSeen: Date.now() / 1000,
   summary: { product: 'gravedecay', api_version: 1, node: { host: id, platform, mode: 'developer' },
     resources: { cpu_pct: 12, memory_pct: 34, disk_pct: 56 }, activity: { sessions_live: 2 }, health: { services_failed: 0, containers_problem: 0 }, links },
@@ -104,6 +104,7 @@ test('saved plots survive a reload and offline graves never navigate elsewhere',
   await expect(page.locator('.plot-card')).toHaveCount(2);
   await expect(page.locator('[data-plot="vm"] a').first()).toHaveAttribute('href', 'https://vm.tail.ts.net/grave/');
   await details(page, 'vm');
+  await expect(page.locator('[data-plot="vm"] [data-plot-action="discord_models"]')).toHaveAttribute('href', 'https://vm.tail.ts.net/grave/#discord-models');
   await expect(page.locator('[data-plot="vm"]').getByRole('link', { name: 'Set up T3' })).toHaveAttribute('href', 'https://vm.tail.ts.net/grave/#t3-setup');
   await expect(page.locator('[data-plot="vm"]')).toContainText('CPU 12% · Memory 34% · Disk 56%');
   await page.getByLabel('Find a grave').fill('mac');
@@ -122,7 +123,7 @@ test('saved plots survive a reload and offline graves never navigate elsewhere',
 });
 
 test('overview fits phones and only offers published safe links', async ({ page }) => {
-  const mac = plot('mac', 'macos', { terminal: '//external.example', dashboard: '/grave/../term', t3_setup: '/grave/?token=secret' });
+  const mac = plot('mac', 'macos', { terminal: '//external.example', dashboard: '/grave/../term', t3_setup: '/grave/?token=secret', discord_models: '/grave/#bad' });
   mac.name = 'My very long plot name with no spaces: ' + 'x'.repeat(130);
   await page.route('**/api/graveyard', route => route.fulfill({ json: { state: 'ready', plots: [mac, plot('vm')] } }));
   await page.goto('./');
@@ -132,6 +133,29 @@ test('overview fits phones and only offers published safe links', async ({ page 
   await expect(page.locator('[data-plot="mac"] a')).toHaveCount(0);
   const dimensions = await page.evaluate(() => ({ width: document.documentElement.clientWidth, content: document.documentElement.scrollWidth }));
   expect(dimensions.content).toBeLessThanOrEqual(dimensions.width);
+});
+
+test('loading Discord channels leaves the focused T3 pairing button in place', async ({ page }) => {
+  // The channel editor may finish loading after the deep link has focused T3.
+  let releaseModels;
+  const pending = new Promise(resolve => { releaseModels = resolve; });
+  await page.route('**/api/v1/discord/models', async route => {
+    await pending;
+    await route.fulfill({ json: { mode: 'ask', models: [], channels: [
+      { id: '123456789012345678', project: 'demo', mode: '', provider: '', model: '', effort: '', options_count: 0, revision: 'v1' },
+    ] } });
+  });
+  await page.goto('./#t3-setup');
+  await expect(page.locator('#settings-panel')).toBeVisible();
+  const pair = page.getByRole('button', { name: 'New T3 pairing token' });
+  await expect(pair).toBeInViewport();
+  await expect(pair).toBeFocused();
+  const before = await pair.boundingBox();
+  releaseModels();
+  await expect(page.locator('#discord-channel')).toBeVisible();
+  await expect(pair).toBeInViewport();
+  await expect(pair).toBeFocused();
+  expect(Math.abs((await pair.boundingBox()).y - before.y)).toBeLessThan(1);
 });
 
 test('T3 setup opens pairing controls without minting a token', async ({ page }) => {

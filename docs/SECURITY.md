@@ -236,7 +236,12 @@ intake for diggers relies on. So:
   runs as the owner can read it. It cannot command the bot (requests are
   matched on the sender's ID, which Discord sets), but it can read the bot's
   channels and post as it. Rotate it on suspicion.
-- Only listed users in listed channels that mention the bot are heard. `ask`
+- The owner dashboard can change per-channel approval and model settings.
+  Discord model commands require an allowlisted human in a listed channel.
+  The owner may change defaults or a conversation. In automatic mode the
+  starter may also change their own conversation. No model command starts
+  a turn or approves a pending request.
+- Only listed users in listed channels that mention the bot start turns. `ask`
   mode takes the owner's button click, never text. Refusals to bots are a
   reaction only. Turn caps bound a loop between bots.
 - Nothing listens; the firewall posture is unchanged. Single-owner mode only.

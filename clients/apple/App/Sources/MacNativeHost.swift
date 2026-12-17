@@ -143,13 +143,13 @@ final class MacNativeHost: ObservableObject {
     // Keep the opted-in host preference so the replacement app restores it.
     func pauseForUpdate() { stopProcess() }
 
-    func openDashboard() {
+    func openDashboard(discord: Bool = false) {
         guard state == .hosted else { return }
         Task {
             let probe = await GraveMenuModel.tailscaleStatus()
             guard let data = probe.data, let status = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let own = status["Self"] as? [String: Any], let dns = own["DNSName"] as? String,
-                  let url = GravePresentation.link(host: dns, path: "/grave/") else { return }
+                  let url = (discord ? GravePresentation.discordModelsLink(host: dns, path: "/grave/") : GravePresentation.link(host: dns, path: "/grave/")) else { return }
             NSWorkspace.shared.open(url)
         }
     }

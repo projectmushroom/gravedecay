@@ -38,7 +38,8 @@ itself: only the T3 threads it starts spend tokens.
    grave doctor
    ```
 
-`grave discord setup` again adds another channel. Everything else is edited in
+`grave discord setup` again adds another channel. Set model and approval
+defaults in the dashboard. Other settings live in
 `$GRAVE_ROOT/config/discord/discord.json` (0600); the bot picks a change up
 within a minute.
 
@@ -56,6 +57,59 @@ within a minute.
   Optional per channel: `mode` (`auto` or `ask`), and `provider`, `model`,
   `options` as `t3 thread start` takes them (the ids T3's model picker shows).
 - Unknown keys are refused.
+
+## Picking a model
+
+Open **System → Connections & integrations → Discord** on the grave running
+the bot, or follow **Discord models** from a reachable grave. Choose the
+project and channel ID, provider, model, effort (where supported) and
+approval mode. **Save channel** applies to that channel immediately. Save
+before switching channels. **Reload** reads the latest settings if another
+tab or Discord changed the channel. The global off switch still wins.
+
+**Inherit project default** removes the channel override. Set a default in
+T3 first. A fresh mention uses the channel choice. Replies keep the existing
+T3 conversation and its model. Changing models clears model-specific options.
+Changing effort on the same channel model keeps unrelated options.
+
+The picker and Discord autocomplete use the host's cached T3 model manifest,
+enabled provider instances and Codex reasoning levels. A catalog entry does
+not guarantee account access. Open T3 to refresh its catalog, or use the
+private JSON file for custom IDs. A saved choice outside the catalog is
+marked as saved. Verify it in T3 before replacing it.
+
+### From Discord
+
+On connection the bot registers `/model` as a server-only
+[application command](https://docs.discord.com/developers/interactions/application-commands).
+Allow **Use Application Commands** in the channel.
+It leaves an unrelated existing command of that name alone. Registration
+and turn delivery are independent. If the picker is missing, check doctor
+and use the mention forms below. The bot uses
+[ephemeral responses](https://docs.discord.com/developers/interactions/receiving-and-responding)
+to keep slash replies private to the caller.
+Mention responses are visible in the channel.
+
+| Goal | Slash command fields | Mention equivalent |
+| --- | --- | --- |
+| See the channel default | `/model` | `@bot /model` |
+| Inspect a conversation | `/model reply:<bot message link>` | Reply to its answer with `@bot /model` |
+| Switch that conversation | `/model action:set model:codex:gpt-6.3-astra effort:high reply:<bot message link>` | Reply with `@bot /model set codex:gpt-6.3-astra high` |
+| Set future conversations | `/model action:default model:claudeAgent:claude-sonnet-5-5 effort:low` | `@bot /model default claudeAgent:claude-sonnet-5-5 low` |
+| Restore inheritance | `/model action:default model:inherit` | `@bot /model default inherit` |
+
+Use the model and effort suggestions on your grave. Effort is optional.
+For `reply`, use Copy Message Link or Copy Message ID on a recent bot
+answer in the same channel. Wait for confirmation before sending the next
+prompt. Inspecting and switching conversations requires a T3 CLI with
+`t3 thread configure`. A switch applies to subsequent turns.
+If T3 refuses a switch, check the thread in T3. Commands start no turns,
+consume no turn budget and never forward the command to the model.
+
+Only allowlisted humans in configured channels can use these controls.
+Only the owner can change channel defaults. In automatic mode the human
+who started a conversation can also switch its model. In ask mode, and for
+older conversations without a recorded starter, only the owner can switch.
 
 ## On a Mac hosted by Gravedecay.app
 
@@ -100,7 +154,7 @@ into at most four messages; the rest stays in T3. If the agent stops to ask
 something, the bot posts the T3 link once and still delivers the answer after
 you respond there.
 
-A message that does not mention the bot, or comes from another channel, is
+An ordinary message that does not mention the bot, or comes from another channel, is
 ignored without a word. A sender who is not on the allowlist gets ⛔ and
 nothing else. A refusal to another bot is also only ⛔, so two bots cannot
 trade refusals forever.
@@ -164,6 +218,8 @@ config parses and has no unknown keys; the config, token, state and audit
 files are yours and private; `off` means nothing is connected; `auto` or `ask`
 means a token is stored and the gateway is connected; each channel's project
 answers `t3 thread list`; and the remote is not on in multi-user mode.
+It warns about failed command registration and overrides missing from the
+local catalog. The selftest uses the selected channel’s model and options.
 
 `grave discord selftest [repo]` runs one real T3 turn through the same code
 path (it must answer "pong") and, when a token is stored, checks it against
@@ -180,6 +236,7 @@ Discord and that the bot can see each channel. It leaves one T3 thread titled
 | `config/discord/state.json` | Bot message to T3 thread map, turn counts, the threads still watched |
 | `config/discord/audit.jsonl` | One line per request, decision and relayed update: time, user, channel, message, thread, outcome. Never the text |
 | `config/discord/.status` | The loop's heartbeat, read by doctor |
+| `config/discord/.lock` | Serializes dashboard, CLI and bot changes to channel settings |
 
 `gravedecay-discord.service` is installed by `raise.sh`, runs as the owner and
 idles while the mode is `off`. `grave discord logout` deletes the token; reset

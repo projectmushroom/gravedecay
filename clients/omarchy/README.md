@@ -27,6 +27,11 @@ replace an existing copy of this same ID:
 
 Remove it with `omarchy plugin remove projectmushroom.gravedecay`.
 
+**Discord models** opens the selected grave’s channel editor in the owner
+dashboard when advertised. The widget only reads the summary link. For the
+separately distributed Omarchy plugin use its own update command, as the
+two editions share an ID.
+
 Every 30–60 seconds (and whenever its popup opens), the widget runs
 `tailscale status --json`, takes `Self` and online peers with DNS names and
 stable IDs, then uses bounded argv-form `curl` requests to

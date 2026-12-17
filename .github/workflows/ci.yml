@@ -8,11 +8,13 @@ on:
   push:
     branches: [master]
     paths-ignore:
-      - "clients/**"
+      - "clients/apple/**"
+      - "clients/macos-menubar/**"
       - ".github/workflows/apple.yml"
   pull_request:
     paths-ignore:
-      - "clients/**"
+      - "clients/apple/**"
+      - "clients/macos-menubar/**"
       - ".github/workflows/apple.yml"
 
 permissions:

@@ -42,6 +42,45 @@ class Resources(unittest.TestCase):
                               'components': self.d.API_DOCUMENT['components']},
                              format_checker=FormatChecker()).validate(value)
 
+    def test_discord_model_settings_are_private_validated_and_revision_checked(self):
+        remote = self.d.discord_remote
+        route = '/grave/api/v1/discord/models'
+        channel = '5' * 18
+        config = dict(owner='1' * 18, users=['2' * 18], daily_turns=15, thread_turns=4, mode='ask',
+                      channels={channel: dict(project='app', provider='codex', model='fast', options=['serviceTier=fast']),
+                                '6' * 18: dict(project='site')})
+        remote.write(remote.CONFIG, json.dumps(config))
+        remote.write(remote.BASE/'userdata/model-manifest.json', json.dumps({'manifest': {'providers': {
+            'codex': {'models': [{'slug': 'fast'}]}, 'disabled': {'models': [{'slug': 'hidden'}]}}}}))
+        remote.write(remote.BASE/'userdata/settings.json', json.dumps({'providerInstances': {
+            'disabled': {'driver': 'disabled', 'enabled': False, 'secret': 'private'}}}))
+        remote.write(Path(self.root.name)/'models_cache.json', json.dumps({'models': [
+            {'slug': 'fast', 'visibility': 'list', 'supported_reasoning_levels': [{'effort': 'high'}]}]}))
+        with mock.patch.dict(remote.os.environ, CODEX_HOME=self.root.name):
+            for method in ('GET', 'POST'):
+                for headers in ({'Tailscale-User-Login': None}, {'X-Grave-Client': None}, {'Origin': 'https://other.invalid'}):
+                    self.assertEqual(self.request(route, method, headers=headers)[0], 403)
+            code, headers, data = self.request(route)
+            self.assertEqual(code, 200)
+            self.schema('DiscordModels', data)
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertNotIn(config['owner'], json.dumps(data))
+            self.assertNotIn('private', json.dumps(data))
+            self.assertEqual(data['models'], [dict(provider='codex', model='fast', key='reasoningEffort', efforts=['high'])])
+            body = dict(channel=channel, revision=data['channels'][0]['revision'], provider='codex', model='fast', effort='high', mode='auto')
+            for invalid in [dict(owner='9'*18), dict(mode='off'), dict(provider='disabled'), dict(effort='max'), dict(model='--oops')]:
+                self.assertEqual(self.request(route, 'POST', dict(body, **invalid))[0], 400)
+            self.assertEqual(remote.load(), config)
+            code, _, updated = self.request(route, 'POST', body)
+            self.assertEqual(code, 200)
+            self.assertEqual(remote.load()['channels'][channel]['options'], ['serviceTier=fast', 'reasoningEffort=high'])
+            self.assertEqual(self.request(route, 'POST', body)[0], 409)
+            reset = dict(body, revision=updated['channels'][0]['revision'], provider='', model='', effort='', mode='')
+            self.assertEqual(self.request(route, 'POST', reset)[0], 200)
+            config['channels'][channel] = {'project': 'app'}
+            self.assertEqual(remote.load(), config)
+            self.assertEqual(remote.CONFIG.stat().st_mode & 0o777, 0o600)
+
     def resource(self, name):
         code, headers, value = self.request('/grave/api/v1/resources/'+name)
         self.assertEqual(code, 200, value)

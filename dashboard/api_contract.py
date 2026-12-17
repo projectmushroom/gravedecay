@@ -271,6 +271,11 @@ SCHEMAS = {
     'LegacyObject': {'type': 'object', 'additionalProperties': True,
                      'description': 'Transitional dashboard-shaped payload; see docs/API.md. Not a structured resource contract.'},
 }
+SCHEMAS['DiscordSelection'] = obj({key: STRING for key in ('channel', 'revision', 'provider', 'model', 'effort', 'mode')}, closed=True)
+SCHEMAS['DiscordModels'] = obj({
+    'mode': STRING, 'models': array(obj({'provider': STRING, 'model': STRING, 'key': STRING, 'efforts': array(STRING, 32)}), 512),
+    'channels': array(obj({'id': STRING, 'project': STRING, 'mode': STRING, 'provider': STRING, 'model': STRING,
+                           'effort': STRING, 'options_count': {'type': 'integer'}, 'revision': STRING}), 32)})
 SCHEMAS['Capabilities']['required'].remove('keeper')  # absent on hosts without the Gravekeeper
 RESOURCE_DATA = {'system': ref('System'), 'services': array(ref('Service'), LIST_LIMIT),
                  'containers': array(ref('Container'), LIST_LIMIT), 'sessions': array(ref('Session'), LIST_LIMIT),
@@ -316,6 +321,13 @@ def document(routes, base='/grave'):
                 if method == 'POST':
                     entry['requestBody']['content']['application/json']['schema'] = ref('PreferencePatch')
                     entry['requestBody']['description'] = 'Revision-checked patch, at most 65536 encoded bytes; unknown fields are rejected.'
+            elif name == 'discord/models':
+                entry['x-grave-contract'] = VERSION
+                entry['description'] = 'Owner-only channel defaults. Empty provider, model and effort inherit T3. Empty mode inherits remote approval.'
+                entry['responses']['200'] = response(ref('DiscordModels'))
+                if method == 'POST':
+                    entry['requestBody']['content']['application/json']['schema'] = ref('DiscordSelection')
+                    entry['responses']['409'] = response(ref('Error'), 'Channel revision changed')
             elif name == 'capabilities':
                 entry['x-grave-contract'] = VERSION
                 entry['responses']['200'] = response(ref('Capabilities'))

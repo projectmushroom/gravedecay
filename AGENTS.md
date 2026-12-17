@@ -141,3 +141,8 @@ gone the CLI cannot start; use `./uninstall.sh` instead. See
   never patch installed binaries or vendor dirs without a reapply script.
 - When you change platform behavior, update the matching doc in `docs/` and
   add/adjust a `grave doctor` check. Doctor is the contract.
+- Check every dashboard change across web/PWA, Apple webviews, Mac apps
+  (native host, remote management and menu bar) and Omarchy plugins. Cover
+  the standalone projectmushroom/omarchy-gravedecay plugin as well as
+  clients/omarchy, local and remote use, installs, upgrades, release packaging, docs and tests.
+  Keep read-only clients read-only and report any unverified release paths.
