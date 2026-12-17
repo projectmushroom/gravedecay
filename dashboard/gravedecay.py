@@ -257,6 +257,8 @@ T3_ACTIVITY_ENVIRONMENT = os.environ.get("T3_ACTIVITY_ENVIRONMENT", "")
 T3_ACTIVITY_ENVIRONMENT_ID = os.environ.get("T3_ACTIVITY_ENVIRONMENT_ID", "")
 T3_ACTIVITY_TIMEOUT = 2
 T3_ACTIVITY_STALE = 30
+T3_ACTIVITY_AUTO_RENEW = os.environ.get("T3_ACTIVITY_AUTO_RENEW") == "1"
+_activity_renewal_status = None
 # The Mac companion deliberately keeps its project inventory outside its
 # Application Support root.  Expand this at startup so the settings UI shows a
 # useful, absolute default without requiring shell expansion from a browser.
@@ -2660,7 +2662,62 @@ class _NoActivityRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_T3_OPENER = urllib.request.build_opener(_NoActivityRedirect)
+_T3_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoActivityRedirect)
+
+
+def _activity_snapshot(token, *, allow_expired=False):
+    request = urllib.request.Request(T3_ACTIVITY_URL + "/api/orchestration/shell",
+                                     headers={"Authorization": "Bearer " + token,
+                                              "X-T3-Orchestration-Protocol": "2",
+                                              "Accept": "application/json"})
+    try:
+        with _T3_OPENER.open(request, timeout=T3_ACTIVITY_TIMEOUT) as response:
+            limit = 8 * 1024 * 1024
+            raw = response.read(limit + 1)
+    except urllib.error.HTTPError as error:
+        with error:
+            if allow_expired and error.code == 401:
+                reason = json.loads(error.read(4096))
+                if isinstance(reason, dict) and reason.get("credentialFailureReason") == "session_expired":
+                    return None
+        raise
+    if len(raw) > limit:
+        raise ValueError("oversized T3 shell")
+    snapshot = json.loads(raw)
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("projects"), list) \
+       or not isinstance(snapshot.get("threads"), list):
+        raise ValueError("invalid T3 shell")
+    return snapshot
+
+
+def _renew_activity():
+    global T3_ACTIVITY_TOKEN, _activity_renewal_status
+    while True:
+        try:
+            from activity_renewal import renew
+            token = renew(GRAVE_ROOT, T3, T3_ACTIVITY_TOKEN, _activity_snapshot)
+            if token != T3_ACTIVITY_TOKEN:
+                T3_ACTIVITY_TOKEN = token
+                _ttl_cache.pop("t3-activity", None)
+            _activity_renewal_status = "ok"
+        except Exception as error:
+            # Never log CLI output, the contents of the file, or request headers.
+            print("T3 activity renewal failed:", type(error).__name__, file=sys.stderr)
+            _activity_renewal_status = "failed"
+        time.sleep(3600 if _activity_renewal_status == "failed" else 6 * 3600)
+
+
+def _start_activity_renewal():
+    global _activity_renewal_status
+    if not T3_ACTIVITY_AUTO_RENEW:
+        return
+    if (PLATFORM != "linux" or BACKEND_TOKEN or REQUIRE_BACKEND_TOKEN
+            or T3_BASE_DIR != f"{GRAVE_ROOT}/agents/t3code"
+            or T3_ACTIVITY_URL != "http://127.0.0.1:4711" or not _t3_activity_configured()):
+        _activity_renewal_status = "unsupported"
+        return
+    _activity_renewal_status = "starting"
+    threading.Thread(target=_renew_activity, name="t3-activity-renewal", daemon=True).start()
 
 
 def t3_activity():
@@ -2668,24 +2725,12 @@ def t3_activity():
     if not _t3_activity_configured():
         return _t3_activity_result("disabled")
     def fetch():
-        request = urllib.request.Request(T3_ACTIVITY_URL + "/api/orchestration/shell",
-                                         headers={"Authorization": "Bearer " + T3_ACTIVITY_TOKEN,
-                                                  "X-T3-Orchestration-Protocol": "2",
-                                                  "Accept": "application/json"})
         try:
-            with _T3_OPENER.open(request, timeout=T3_ACTIVITY_TIMEOUT) as response:
-                limit = 8 * 1024 * 1024
-                raw = response.read(limit + 1)
-                if len(raw) > limit:
-                    return _t3_activity_result("unreachable")
-                snapshot = json.loads(raw)
+            snapshot = _activity_snapshot(T3_ACTIVITY_TOKEN)
         except urllib.error.HTTPError as error:
             error.close()
             return _t3_activity_result("unauthorized" if error.code in (401, 403) else "unreachable")
         except (OSError, ValueError, RecursionError):
-            return _t3_activity_result("unreachable")
-        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("projects"), list) \
-           or not isinstance(snapshot.get("threads"), list):
             return _t3_activity_result("unreachable")
         updated = snapshot.get("updatedAt")
         # A v2 snapshot is current as of the read. Its individual thread
@@ -3624,7 +3669,10 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/api/auth-check":
             if self._forbidden():
                 return
-            self._send(200, '{"ok":true}')
+            result = {"ok": True}
+            if _activity_renewal_status:
+                result["activity_renewal"] = _activity_renewal_status
+            self._send(200, json.dumps(result))
         elif p == "/api/state":
             self._send(200, json.dumps(state(self.headers)))
         elif p == "/api/graveyard":
@@ -4193,6 +4241,8 @@ if __name__ == "__main__":
             validate_public_state(json.load(response))
         with maintenance_request("/api/auth-check") as response:
             assert response.status == 200
+            renewal = json.load(response).get("activity_renewal")
+            assert renewal in (None, "starting", "ok"), "T3 activity renewal: " + str(renewal)
         with maintenance_request("/api/t3-activity") as response:
             raw = response.read(131073)
             assert len(raw) <= 131072 and response.headers.get("Cache-Control") == "no-store"
@@ -4274,7 +4324,7 @@ if __name__ == "__main__":
             assert isinstance(result["plots"], list)
             assert response.headers["Cache-Control"] == "no-store"
             assert response.headers.get("Access-Control-Allow-Origin") is None
-    elif sys.argv[1:] in (["--local-request", "/api/state"], ["--local-request", "/api/push-send"], ["--local-request", "/api/push-key"]):
+    elif sys.argv[1:] in (["--local-request", "/api/auth-check"], ["--local-request", "/api/state"], ["--local-request", "/api/push-send"], ["--local-request", "/api/push-key"]):
         path = sys.argv[2]
         data = sys.stdin.buffer.read(65537) if path == "/api/push-send" else None
         try:
@@ -4287,4 +4337,7 @@ if __name__ == "__main__":
         sys.exit("unknown dashboard command")
     else:
         local_token(create=True)
-        ThreadingHTTPServer((BIND_HOST, PORT), Handler).serve_forever()
+        os.environ.pop("T3_ACTIVITY_TOKEN", None)
+        with ThreadingHTTPServer((BIND_HOST, PORT), Handler) as server:
+            _start_activity_renewal()
+            server.serve_forever()

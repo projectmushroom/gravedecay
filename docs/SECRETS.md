@@ -74,6 +74,11 @@ printing a value. `linear-logout` deletes the secret and MCP entries under the
 same Unix identity. Neither operation opens personal credential paths as root.
 Writes reject symlinks, hardlinks, nonregular files, and unsafe directory paths.
 
+For a single-owner Linux dashboard, see [T3 activity renewal](CLIENTS.md).
+The optional `T3_ACTIVITY_AUTO_RENEW=1` and managed `T3_ACTIVITY_EXPIRES_AT`
+belong only in the appliance owner's local activity file. Omit both from
+workspace credentials.
+
 Workspace services load personal credentials through `workspace-env.py` **after**
 systemd switches to `grave-<slug>`. PID 1 never reads a workspace-owned
 `EnvironmentFile`. T3 and terminal accept only `LINEAR_API_KEY`; the dashboard

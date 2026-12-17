@@ -102,6 +102,8 @@ NET_PORT=4714
 # T3_ACTIVITY_TOKEN (orchestration:read only), T3_ACTIVITY_ENVIRONMENT and
 # T3_ACTIVITY_ENVIRONMENT_ID in config/secrets/t3-activity.env (mode 600).
 # The URL may be local http://127.0.0.1:$T3_PORT or tailnet HTTPS; it adds no port.
+# Single-owner Linux on 127.0.0.1:4711 can add T3_ACTIVITY_AUTO_RENEW=1 to
+# that private file and restart gravedecay.service once (docs/CLIENTS.md).
 
 # Opt-in isolated workspaces. `grave users add` prepares records; issue #27's
 # migration command enables this only after validating and backing up owner state.

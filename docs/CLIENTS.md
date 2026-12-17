@@ -52,13 +52,31 @@ over the same origins and never require new listening ports on the box.
 
   For a local Linux grave, run the following as its owner to issue a scoped
   session. The token is private. Store it only as `T3_ACTIVITY_TOKEN` in the
-  file above. Renew before expiry and restart `gravedecay.service` after a
-  change. T3 itself can stay running.
+  file above. Restart `gravedecay.service` after manual changes. T3 itself
+  can stay running.
 
   ```sh
   t3 auth session issue --base-dir "$GRAVE_ROOT/agents/t3code" \
     --scope orchestration:read --label "Gravedecay activity" --ttl 30d --token-only
   ```
+
+  **Automatic renewal** is optional on a single-owner Linux grave running
+  T3 at exactly `http://127.0.0.1:4711`. Add `T3_ACTIVITY_AUTO_RENEW=1` to
+  the same file and restart `gravedecay.service` once. Keep the URL, token
+  and switch unquoted. The owner must own the secrets directory (700) and
+  file (600). On first start the dashboard verifies the existing credential,
+  issues and tests a new 30-day read-only session, then atomically saves the
+  token and its managed `T3_ACTIVITY_EXPIRES_AT` timestamp. It checks every
+  six hours and rotates within three days of expiry without restarting T3
+  or the dashboard. Old sessions expire naturally.
+
+  On failure it keeps the file intact and retries hourly. A confirmed expiry
+  can recover after downtime. For revoked or invalid credentials, issue a new
+  token manually, remove the managed timestamp and restart the dashboard.
+  To disable renewal, remove the switch and timestamp and restart. Renew
+  remote sources, custom ports, workspaces and other platforms manually.
+  Existing installs keep their current behavior until opted in. Clients,
+  including Mac management, Apple webviews and Omarchy, need no new secrets.
 
   Use the environment ID from the T3 thread URL, the segment after
   `/threads/`. A remote source must use tailnet HTTPS. The [activity API](API.md#owner-only-t3-activity)

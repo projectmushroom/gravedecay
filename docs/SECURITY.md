@@ -109,7 +109,13 @@ people—not mutually hostile or public tenants.
    Grave polls only T3's shell projection, does not read T3 SQLite or request
    transcripts/details, and keeps it behind the owner/workspace dashboard and
    owner-client identity boundary. Doctor probes it only when all four
-   activity settings exist.
+   activity settings exist. [Automatic renewal](CLIENTS.md) is restricted
+   to the local single-owner Linux dashboard and the appliance T3 base
+   directory. The background worker requires explicit opt-in in the private
+   file, checks the returned scope and tests the replacement on loopback.
+   Requests from clients cannot trigger issuance. Only a confirmed expiry
+   permits replacement of an unauthorized session. Disable renewal before
+   revoking access and revoke any overlapping sessions as well.
 6. **macOS companion updates** run as the logged-in user through a fixed
    LaunchAgent/helper path. Validated semantic tags/channels, a fixed trusted
    origin, argv execution, root-confined staging, and rollback prevent an
