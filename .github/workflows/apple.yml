@@ -44,10 +44,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install Apple Silicon build and test tools
+      - name: Install Apple Silicon ttyd
         if: runner.arch == 'ARM64'
-        run: brew install ttyd xcodegen
-      - name: Install Intel build and test tools
+        run: brew install ttyd
+      - name: Install Intel ttyd
         if: runner.arch == 'X64'
         # Homebrew no longer ships bottles for Intel macOS. Keep the fixture
         # isolated so installing ttyd cannot replace the runner's Python.
@@ -59,10 +59,6 @@ jobs:
           echo '8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172  micromamba' | shasum -a 256 -c -
           chmod +x micromamba
           ./micromamba create --no-rc --yes -p "$RUNNER_TEMP/ttyd-env" --file "$GITHUB_WORKSPACE/clients/apple/scripts/ttyd-osx-64.lock"
-          curl -fsSL --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
-          echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip' | shasum -a 256 -c -
-          unzip -q xcodegen.zip
-          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
           echo "TTYD_BIN=$RUNNER_TEMP/ttyd-env/bin/ttyd" >> "$GITHUB_ENV"
       - name: Core tests (Darwin, includes real ttyd transport)
         run: |
@@ -81,6 +77,8 @@ jobs:
         run: |
           swift test --package-path clients/macos-menubar
           swift build --package-path clients/macos-menubar -c release
+      - name: Install XcodeGen
+        run: clients/apple/scripts/prepare-xcodegen.sh
       - name: Generate project
         working-directory: clients/apple
         run: xcodegen --spec project.yml

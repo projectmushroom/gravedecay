@@ -1783,6 +1783,9 @@ cmd_doctor() { # grave doctor [--no-page]
     check "T3 activity configuration valid" t3_activity_configured
     if t3_activity_configured; then
       check "T3 activity source readable" t3_activity_ok
+      if grep -qx 'T3_ACTIVITY_AUTO_RENEW=1' "$T3_ACTIVITY_ENV"; then
+        check "T3 activity automatic renewal" t3_activity_renewal_ok
+      fi
     fi
   fi
   # --- T3 Connect: the mode file is the operator's declared intent; the CLI's
@@ -2080,7 +2083,20 @@ dashboard_sw_ok() { dashboard_probe sw | grep -qi '^Service-Worker-Allowed: /'; 
 dashboard_offline_ok() { [[ "$(sha256sum "$GRAVE_ROOT/scripts/dashboard-static/offline.html" | cut -d' ' -f1 | cut -c-12)" == "$(dashboard_probe health | jq -r .sw)" ]]; }
 dashboard_push_ok() { dashboard_probe push-key | jq -e .ok >/dev/null; }
 t3_activity_configured() { local url; [[ -r "$T3_ACTIVITY_ENV" ]] || return; url=$(sed -n 's/^T3_ACTIVITY_URL=//p' "$T3_ACTIVITY_ENV" | head -1); [[ "$url" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?/?$ || "$url" =~ ^https://[A-Za-z0-9.-]+\.ts\.net(:[0-9]+)?/?$ ]] && grep -q '^T3_ACTIVITY_TOKEN=.' "$T3_ACTIVITY_ENV" && grep -q '^T3_ACTIVITY_ENVIRONMENT=.' "$T3_ACTIVITY_ENV" && grep -q '^T3_ACTIVITY_ENVIRONMENT_ID=.' "$T3_ACTIVITY_ENV"; }
-t3_activity_ok() { local url token; url=$(sed -n 's/^T3_ACTIVITY_URL=//p' "$T3_ACTIVITY_ENV" | head -1); token=$(sed -n 's/^T3_ACTIVITY_TOKEN=//p' "$T3_ACTIVITY_ENV" | head -1); { printf 'url = "%s/api/orchestration/shell"\nfail\nsilent\nmax-time = 3\nheader = "Authorization: Bearer %s"\n' "${url%/}" "$token"; } | curl --config - | jq -e '.projects|type == "array"' >/dev/null; }
+t3_activity_renewal_ok() {
+  GRAVE_ROOT="$GRAVE_ROOT" DASH_PORT="$DASH_PORT" python3 "$GRAVE_ROOT/scripts/gravedecay.py" --local-request /api/auth-check |
+    jq -e '.activity_renewal == "ok" or .activity_renewal == "starting"' >/dev/null
+}
+t3_activity_ok() {
+  local url token
+  url=$(sed -n 's/^T3_ACTIVITY_URL=//p' "$T3_ACTIVITY_ENV" | head -1)
+  token=$(sed -n 's/^T3_ACTIVITY_TOKEN=//p' "$T3_ACTIVITY_ENV" | head -1)
+  printf 'Authorization: Bearer %s\n' "$token" |
+    curl -qfsS --max-time 3 --max-filesize 8388608 --header @- \
+      -H 'X-T3-Orchestration-Protocol: 2' "${url%/}/api/orchestration/shell" |
+    jq -e '(.projects | type == "array") and (.threads | type == "array") and
+           (.schemaVersion == 2 or (.updatedAt | type == "string"))' >/dev/null
+}
 legacy_t3_disabled() { ! systemctl is-enabled --quiet t3code && ! systemctl is-active --quiet t3code; }
 legacy_terminal_disabled() { ! systemctl is-enabled --quiet gravedecay-term && ! systemctl is-active --quiet gravedecay-term; }
 workspace_doctor_ok() {

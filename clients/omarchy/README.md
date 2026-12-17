@@ -1,7 +1,13 @@
 # Gravedecay for Omarchy
 
-A native Omarchy 4/Quattro bar widget. It requires Omarchy's Quickshell plugin
-support, `tailscale`, and `curl`.
+This bundled widget is the read-only Graveyard switcher with saved plots.
+It requires Omarchy's Quickshell plugin support, `tailscale`, and `curl`.
+
+For live T3 activity, Keeper and Digger chat, and updates, use the
+[standalone Omarchy widget](https://github.com/projectmushroom/omarchy-gravedecay).
+See [client setup](../../docs/CLIENTS.md) for the optional activity feed.
+Both widgets use the same ID. The local installer refuses to replace a Git
+install, even with `--update`.
 
 From this directory, the supported local install is:
 

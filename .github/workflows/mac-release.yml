@@ -22,7 +22,7 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('version=' + tag[1:] + '\n')
           PY
-      - run: brew install xcodegen
+      - run: clients/apple/scripts/prepare-xcodegen.sh
       - name: Verify updater
         run: |
           export SPARKLE_DIST=$(clients/apple/scripts/prepare-sparkle.sh)

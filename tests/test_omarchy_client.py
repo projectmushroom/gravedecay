@@ -83,6 +83,12 @@ class OmarchyClientContractTests(unittest.TestCase):
             self.assertNotEqual(subprocess.run(command + ["--update"], env=missing, capture_output=True).returncode, 0)
             self.assertEqual((dest / "old-payload").read_text(), "keep")
             self.assertFalse(list(dest.parent.glob(".projectmushroom.gravedecay.*")))
+            (dest / ".git").mkdir()
+            protected = subprocess.run(command + ["--update"], env=env, capture_output=True, text=True)
+            self.assertNotEqual(protected.returncode, 0)
+            self.assertIn("omarchy plugin update", protected.stderr)
+            self.assertEqual((dest / "old-payload").read_text(), "keep")
+            (dest / ".git").rmdir()
             (dest / "manifest.json").write_text('{"id":"foreign"}')
             self.assertNotEqual(subprocess.run(command + ["--update"], env=env, capture_output=True).returncode, 0)
 

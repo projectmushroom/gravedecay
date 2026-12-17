@@ -672,6 +672,7 @@ fi
 # ----------------------------------------------------------- 5. gravedecay ----
 step "gravedecay"
 install -m 755 "$REPO_DIR/dashboard/gravedecay.py" "$GRAVE_ROOT/scripts/gravedecay.py"
+install -m 644 "$REPO_DIR/dashboard/activity_renewal.py" "$GRAVE_ROOT/scripts/activity_renewal.py"
 install -m 755 "$REPO_DIR/dashboard/benchmark.py" "$GRAVE_ROOT/scripts/benchmark.py"
 install -m 644 "$REPO_DIR/dashboard/operations.py" "$GRAVE_ROOT/scripts/operations.py"
 install -m 644 "$REPO_DIR/dashboard/api_contract.py" "$GRAVE_ROOT/scripts/api_contract.py"

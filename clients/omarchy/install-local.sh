@@ -13,6 +13,10 @@ command -v omarchy >/dev/null || { echo "Omarchy 4/Quattro is required" >&2; exi
 omarchy plugin validate "$here"
 if [[ -e $dest ]]; then
   [[ $update == true && -f $dest/manifest.json ]] || { echo "refusing to overwrite $dest (pass --update for this plugin)" >&2; exit 1; }
+  if [[ -e "$dest/.git" || -L "$dest" || -e "$dest/bin/gravedecay-api" ]]; then
+    echo "refusing to overwrite the standalone plugin; use omarchy plugin update $id" >&2
+    exit 1
+  fi
   existing=$(jq -r '.id // empty' "$dest/manifest.json" 2>/dev/null || true)
   [[ $existing == "$id" ]] || { echo "refusing to overwrite a different plugin" >&2; exit 1; }
 fi

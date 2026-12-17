@@ -548,6 +548,10 @@ class DashboardContractTests(unittest.TestCase):
         ]}
         try:
             rows = {row["title"]: row for row in DASHBOARD.normalize_t3_activity(snapshot)}
+            DASHBOARD.T3_ACTIVITY_URL = "http://127.0.0.1:4711"
+            local_row = DASHBOARD.normalize_t3_activity({
+                "projects": [], "threads": [{"id": "local", "latestTurn": {"state": "running"}}]
+            })[0]
         finally:
             for name, value in saved.items(): setattr(DASHBOARD, name, value)
         self.assertEqual(rows["Starting"]["phase"], "starting")
@@ -562,6 +566,98 @@ class DashboardContractTests(unittest.TestCase):
         self.assertEqual(rows["Background"]["plan"]["completed"], 2)
         self.assertEqual(rows["Monitor"]["liveness"], "monitoring")
         self.assertEqual(rows["Done"]["link"], "https://mac.ts.net/threads/env-1/done")
+        self.assertEqual(local_row["link"], "/threads/env-1/local")
+        result = DASHBOARD._t3_activity_result("ok", list(rows.values()), "2026-09-02T00:00:00Z")
+        self.assertEqual(result["product"], "gravedecay")
+        self.assertEqual(result["api_version"], 1)
+        self.assertEqual(result["counts"], {
+            "working": 3, "attention": 2, "failed": 1, "completed": 1, "active": 5,
+        })
+
+    def test_t3_protocol_two_widget_projection(self):
+        dash = load_dashboard({"T3_ACTIVITY_URL": "http://127.0.0.1:4711",
+                               "T3_ACTIVITY_TOKEN": "test", "T3_ACTIVITY_ENVIRONMENT": "Local",
+                               "T3_ACTIVITY_ENVIRONMENT_ID": "env"})
+        snapshot = {"schemaVersion": 2, "projects": [{"id": "p", "title": "Project"}],
+                    "threads": [
+                        {"id": "run", "projectId": "p", "status": "idle", "activityRunStatus": "running",
+                         "providerInstanceId": "codex", "latestVisibleMessage": {"text": "PRIVATE"}},
+                        {"id": "start", "status": "preparing"},
+                        {"id": "input", "pendingRuntimeRequest": {"kind": "user_input", "prompt": "PRIVATE"}},
+                        {"id": "approval", "status": "waiting", "pendingRuntimeRequest": {"kind": "command"}},
+                        {"id": "bg", "status": "completed", "pendingBackgroundTasks": [{"kind": "subagent"}]},
+                        {"id": "wait", "status": "waiting", "pendingRuntimeRequest": {"kind": "auth_refresh"}},
+                        {"id": "failed", "status": "failed", "lastError": "PRIVATE"},
+                        {"id": "done", "status": "completed", "updatedAt": "2021-01-01T00:00:00Z"},
+                        {"id": "old", "status": "completed", "settledAt": "2021-01-01T00:00:00Z"},
+                        {"id": "archived", "status": "failed", "archivedAt": "2021-01-01T00:00:00Z"},
+                        {"id": "idle", "status": "idle"}]}
+        with mock.patch.object(dash._T3_OPENER, "open") as fetch:
+            fetch.return_value.__enter__.return_value.read.return_value = json.dumps(snapshot).encode()
+            result = dash.t3_activity()
+            self.assertEqual(dash.t3_activity(), result)
+            fetch.assert_called_once()
+            request = fetch.call_args.args[0]
+            self.assertEqual(request.full_url, "http://127.0.0.1:4711/api/orchestration/shell")
+            self.assertEqual(request.get_header("X-t3-orchestration-protocol"), "2")
+        self.assertEqual(result["status"], "ok")
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        self.assertEqual(result["counts"], {"working": 4, "attention": 2, "active": 6,
+                                            "completed": 1, "failed": 1})
+        rows = {r["link"].split("/")[-1]: r for r in result["threads"]}
+        self.assertEqual(rows["run"]["project"], "Project")
+        self.assertEqual(rows["run"]["provider"], "codex")
+        self.assertEqual(rows["approval"]["phase"], "waiting_approval")
+        self.assertEqual(rows["input"]["phase"], "waiting_input")
+        self.assertEqual(rows["start"]["phase"], "starting")
+        self.assertEqual(rows["wait"]["phase"], "working")
+
+    def test_t3_activity_refuses_redirects_and_oversized_snapshots(self):
+        paths = []
+
+        class Redirect(DASHBOARD.BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(302 if len(paths) == 1 else 403)
+                self.send_header("Location", "/unexpected")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with DASHBOARD.ThreadingHTTPServer(("127.0.0.1", 0), Redirect) as server:
+            dash = load_dashboard({"T3_ACTIVITY_URL": f"http://127.0.0.1:{server.server_port}",
+                                   "T3_ACTIVITY_TOKEN": "test", "T3_ACTIVITY_ENVIRONMENT": "Local",
+                                   "T3_ACTIVITY_ENVIRONMENT_ID": "env"})
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                self.assertEqual(dash.t3_activity()["status"], "unreachable")
+                self.assertEqual(paths, ["/api/orchestration/shell"])
+            finally:
+                server.shutdown()
+                thread.join()
+        dash._ttl_cache.clear()
+        with mock.patch.object(dash._T3_OPENER, "open") as fetch:
+            limit = 8 * 1024 * 1024
+            response = fetch.return_value.__enter__.return_value
+            response.read.return_value = b'{"schemaVersion":2,"threads":[],"projects":[]}'.ljust(limit + 1)
+            self.assertEqual(dash.t3_activity()["status"], "unreachable")
+            response.read.assert_called_once_with(limit + 1)
+
+    def test_widget_limits_keep_active_threads_before_history(self):
+        history = [{"id": str(i), "status": "completed"} for i in range(80)]
+        snapshot = {"projects": [], "threads": history + [{"id": "active", "status": "running"}]}
+        rows = DASHBOARD.normalize_t3_activity(snapshot)
+        self.assertEqual(len(rows), 50)
+        self.assertEqual(rows[0]["phase"], "working")
+        for thread in history:
+            thread.update(title="🪦" * 160, planProgress={"step": "🪦" * 240})
+        rows = DASHBOARD.normalize_t3_activity(snapshot)
+        result = DASHBOARD._t3_activity_result("ok", rows)
+        self.assertLessEqual(len(json.dumps(result)), 131072)
+        self.assertEqual(result["counts"]["active"], 1)
+        self.assertEqual(result["counts"]["completed"], len(rows) - 1)
 
     def test_t3_activity_handles_auth_timeout_stale_and_absent_fields(self):
         saved = {name: getattr(DASHBOARD, name) for name in
@@ -579,28 +675,28 @@ class DashboardContractTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *args): return False
             def read(self, *args): return b'{"updatedAt":"1970-01-01T00:00:00Z","projects":[],"threads":[{}]}'
-        original = DASHBOARD.urllib.request.urlopen
+        original = DASHBOARD._T3_OPENER.open
         try:
             DASHBOARD.time = Clock
             DASHBOARD._ttl_cache.pop("t3-activity", None)
-            DASHBOARD.urllib.request.urlopen = lambda request, timeout: Response()
+            DASHBOARD._T3_OPENER.open = lambda request, timeout: Response()
             self.assertEqual(DASHBOARD.t3_activity()["status"], "stale")
             DASHBOARD._ttl_cache.pop("t3-activity", None)
-            DASHBOARD.urllib.request.urlopen = lambda request, timeout: (_ for _ in ()).throw(
+            DASHBOARD._T3_OPENER.open = lambda request, timeout: (_ for _ in ()).throw(
                 urllib.error.HTTPError(request.full_url, 401, "no", {}, None))
             self.assertEqual(DASHBOARD.t3_activity()["status"], "unauthorized")
             DASHBOARD._ttl_cache.pop("t3-activity", None)
-            DASHBOARD.urllib.request.urlopen = lambda request, timeout: (_ for _ in ()).throw(TimeoutError())
+            DASHBOARD._T3_OPENER.open = lambda request, timeout: (_ for _ in ()).throw(TimeoutError())
             self.assertEqual(DASHBOARD.t3_activity()["status"], "unreachable")
             DASHBOARD._ttl_cache.pop("t3-activity", None)
-            DASHBOARD.urllib.request.urlopen = lambda request, timeout: Response()
+            DASHBOARD._T3_OPENER.open = lambda request, timeout: Response()
             Response.read = lambda self, *args: b'{"updatedAt":"not-a-time","projects":{},"threads":[]}'
             self.assertEqual(DASHBOARD.t3_activity()["status"], "unreachable")
             DASHBOARD._ttl_cache.pop("t3-activity", None)
             Response.read = lambda self, *args: b'{"updatedAt":"1970-01-01T00:00:00Z","projects":[],"threads":[{"session":"malformed"}]}'
             self.assertEqual(DASHBOARD.t3_activity()["status"], "unreachable")
         finally:
-            DASHBOARD.urllib.request.urlopen = original
+            DASHBOARD._T3_OPENER.open = original
             for name, value in saved.items(): setattr(DASHBOARD, name, value)
             DASHBOARD._ttl_cache.pop("t3-activity", None)
         self.assertNotIn("t3_activity", DASHBOARD.summary())

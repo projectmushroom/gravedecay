@@ -122,10 +122,15 @@ run levels disk 50 85 95
         self.assertIn('t3_activity_configured()', GRAVE)
         self.assertIn('127\\.0\\.0\\.1|localhost', GRAVE)
         self.assertIn('\\.ts\\.net', GRAVE)
-        self.assertIn('curl --config -', GRAVE)
+        probe = re.search(r"^t3_activity_ok\(\) \{.*?^\}", GRAVE, re.S | re.M).group(0)
+        self.assertIn('--header @-', probe)
+        self.assertIn('X-T3-Orchestration-Protocol: 2', probe)
+        self.assertIn('(.threads | type == "array")', probe)
         self.assertNotIn('curl -fsS --max-time 3 -H "Authorization: Bearer $token"', GRAVE)
         self.assertIn('if [[ -e "$T3_ACTIVITY_ENV" ]]; then', GRAVE)
         self.assertIn('check "T3 activity configuration valid" t3_activity_configured', GRAVE)
+        self.assertIn('check "T3 activity automatic renewal" t3_activity_renewal_ok', GRAVE)
+        self.assertIn('--local-request /api/auth-check', GRAVE)
 
     def test_workspace_doctor_runs_through_the_root_helper(self):
         # Regression #45: run unprivileged the workspace doctor hits root-owned
