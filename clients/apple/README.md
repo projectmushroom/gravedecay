@@ -23,6 +23,11 @@ brew install xcodegen
 make project          # → Gravedecay.xcodeproj, open it in Xcode
 ```
 
+CI and release builds use the same checksum-verified Universal 2 XcodeGen
+archive (`scripts/prepare-xcodegen.sh`). The Intel CI runner uses conda-forge
+for its isolated ttyd test fixture. Both Mac runners exercise a real
+origin-checking terminal on loopback. The fixture stays out of the app bundle.
+
 Embedded-tailnet build (needs Go, clones + builds tailscale/libtailscale):
 
 ```sh

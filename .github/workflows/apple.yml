@@ -42,8 +42,20 @@ jobs:
       - uses: actions/checkout@v4
       - name: Core tests (Darwin, includes real ttyd transport)
         run: |
-          brew install ttyd
-          ttyd -i 127.0.0.1 -p 3997 --check-origin /bin/sh -c 'printf grave-origin-ready; sleep 30' >"$RUNNER_TEMP/ttyd.log" 2>&1 &
+          # Homebrew no longer ships Intel bottles. Keep the real WebSocket
+          # test on both architectures without building a Python toolchain.
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/micromamba" https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64
+            printf '%s  %s\n' 8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172 "$RUNNER_TEMP/micromamba" | shasum -a 256 -c -
+            chmod +x "$RUNNER_TEMP/micromamba"
+            "$RUNNER_TEMP/micromamba" create --no-rc --yes -p "$RUNNER_TEMP/fixture" -c conda-forge ttyd=1.7.7
+            ttyd_bin="$RUNNER_TEMP/fixture/bin/ttyd"
+          else
+            brew install ttyd
+            ttyd_bin="$(command -v ttyd)"
+          fi
+          "$ttyd_bin" -i 127.0.0.1 -p 3997 --check-origin /bin/sh -c 'printf grave-origin-ready; sleep 30' >"$RUNNER_TEMP/ttyd.log" 2>&1 &
           ttyd_pid=$!
           trap 'kill "$ttyd_pid" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do
@@ -59,7 +71,7 @@ jobs:
           swift test --package-path clients/macos-menubar
           swift build --package-path clients/macos-menubar -c release
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: clients/apple/scripts/prepare-xcodegen.sh
       - name: Generate project
         working-directory: clients/apple
         run: xcodegen --spec project.yml
