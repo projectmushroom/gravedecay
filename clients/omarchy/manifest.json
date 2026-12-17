@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "projectmushroom.gravedecay",
   "name": "Gravedecay",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Project Mushroom",
   "license": "MIT",
   "description": "Saved Graveyard plots and tailnet status.",

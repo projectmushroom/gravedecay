@@ -8,6 +8,8 @@ on:
     paths:
       - "clients/apple/**"
       - "dashboard/**"
+      - "libexec/t3-discord.py"
+      - "libexec/digger-slack.py"
       - "web/net/**"
       - "clients/macos-menubar/**"
       - "!clients/apple/**.md"
@@ -17,6 +19,8 @@ on:
     paths:
       - "clients/apple/**"
       - "dashboard/**"
+      - "libexec/t3-discord.py"
+      - "libexec/digger-slack.py"
       - "web/net/**"
       - "clients/macos-menubar/**"
       - "!clients/apple/**.md"

@@ -100,6 +100,9 @@ private struct GraveMenuView: View {
                     Text("TEMP CPU \(GravePresentation.temperature(summary.resources.cpu_temp_c)) // GPU \(GravePresentation.temperature(summary.resources.gpu_temp_c))").foregroundStyle(GraveTheme.muted)
                     Text("\(summary.activity.sessions_live) ACTIVE // \(summary.activity.sessions_frozen) FROZEN // \(summary.problems) PROBLEMS").foregroundStyle(summary.problems > 0 ? GraveTheme.crit : GraveTheme.ink2)
                     Text("UP \(GravePresentation.uptime(summary.node.uptime_s)) // SEEN \(GravePresentation.age(grave.lastSeen))").foregroundStyle(GraveTheme.muted)
+                    if let url = GravePresentation.discordModelsLink(host: grave.candidate.dns, path: summary.links.discord_models) {
+                        Link("DISCORD MODELS", destination: url).buttonStyle(GraveButton()).disabled(!grave.reachable || model.state == .scanning)
+                    }
                     HStack { link("T3", summary.capabilities.t3); if summary.capabilities.terminal != nil { Button("TERMINAL") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true); NotificationCenter.default.post(name: .openNativeTerminal, object: nil) }.buttonStyle(GraveButton()) } }.disabled(!grave.reachable || model.state == .scanning)
                 }.font(.system(size: 9, design: .monospaced))
             } else { Text("SELECT A REACHABLE GRAVE.").font(.system(size: 9, design: .monospaced)).foregroundStyle(GraveTheme.muted) }

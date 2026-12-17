@@ -70,6 +70,16 @@ over the same origins and never require new listening ports on the box.
   history, opens no listener, and has no controls. Each displayed box exposes
   only summary-contract vitals and an optional same-host dashboard link.
 
+**Discord models** opens the selected host's owner dashboard using the
+advertised `discord_models` path and a fixed fragment. The web/PWA and Apple
+webviews share the editor. Mac Graveyard, management, the local host, both
+menu bars and both Omarchy plugins link to it. Read-only clients never fetch
+the catalog, channel IDs or credentials. Upgrade the dashboard or bundled
+Mac host first. Update the standalone
+[Omarchy plugin](https://github.com/projectmushroom/omarchy-gravedecay)
+through Omarchy, or use the bundled plugin's local installer for that edition.
+The two plugins use the same ID. Keep the installation method you already use.
+
 House rules that apply to any future client:
 
 - Talk to the box only through its tailnet HTTPS origin — never add or

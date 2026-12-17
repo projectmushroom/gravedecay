@@ -19,6 +19,10 @@ struct MacManagementView: View {
                             Text(destination).foregroundStyle(GraveTheme.amber).textSelection(.enabled)
                             Text("DIRECT FROM THIS MAC OVER TAILSCALE").foregroundStyle(GraveTheme.muted)
                             Link("OPEN THIS GRAVE'S DASHBOARD", destination: URL(string: "https://\(destination)/grave/")!)
+                            if model.capabilities?.routes["POST"]?.contains("discord/models") == true,
+                               let url = GravePresentation.discordModelsLink(host: destination, path: "/grave/") {
+                                Link("DISCORD MODELS", destination: url)
+                            }
                             if model.loading { ProgressView("Reading selected grave…") }
                             if let error = model.errors["connection"] { Text(error).foregroundStyle(GraveTheme.crit) }
                             if model.capabilities != nil, model.capabilities?.resource_contract == nil {

@@ -26,8 +26,12 @@ assert.equal(model.restore('invalid').length,0);
 const cleaned = model.summary(JSON.stringify({...summary,secret:'hidden',links:{terminal:'//evil.example',dashboard:'/grave/'}}));
 assert.equal(cleaned.secret,undefined);
 assert.equal(cleaned.links.terminal,undefined);
+assert.equal(model.discordPath('/grave/'), '/grave/#discord-models');
+assert.equal(model.summary(JSON.stringify({...summary, links:{discord_models:'/grave/'}})).links.discord_models, '/grave/');
 assert.equal(model.setupPath('/grave/'), '/grave/#t3-setup');
 for (const value of [undefined, '//evil.example', '/term/', '/grave/?token=secret', '/grave/#token=secret']) {
+    assert.equal(model.discordPath(value), '');
+    assert.equal(model.summary(JSON.stringify({...summary, links:{discord_models:value}})).links.discord_models, undefined);
     assert.equal(model.setupPath(value), '');
     assert.equal(model.summary(JSON.stringify({...summary, links:{t3_setup:value}})).links.t3_setup, undefined);
 }

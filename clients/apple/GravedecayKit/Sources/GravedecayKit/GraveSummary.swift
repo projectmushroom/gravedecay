@@ -127,6 +127,7 @@ public struct GraveSummary: Codable, Equatable, Sendable {
     public struct Links: Codable, Equatable, Sendable {
         public let dashboard, t3, terminal, network: String?
         public var t3_setup: String? = nil
+        public var discord_models: String? = nil
     }
     public let product: String
     public let api_version: Int
@@ -239,10 +240,18 @@ public enum GravePresentation {
     }
 
     public static func t3SetupLink(host: String, path: String?) -> URL? {
+        settingsLink(host: host, path: path, fragment: "t3-setup")
+    }
+
+    public static func discordModelsLink(host: String, path: String?) -> URL? {
+        settingsLink(host: host, path: path, fragment: "discord-models")
+    }
+
+    private static func settingsLink(host: String, path: String?, fragment: String) -> URL? {
         guard let path, ["/", "/grave", "/grave/"].contains(path),
               let url = link(host: host, path: path),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        components.fragment = "t3-setup"
+        components.fragment = fragment
         return components.url
     }
 }

@@ -225,6 +225,7 @@ private struct GraveyardView: View {
                     if let s = grave.summary { VStack(alignment: .leading, spacing: 5) { HStack { Text("MEM \(GravePresentation.percent(s.resources.memory_pct))"); Text("DISK \(GravePresentation.percent(s.resources.disk_pct))"); Spacer(); Text("UP \(GravePresentation.uptime(s.node.uptime_s))") }.foregroundStyle(GraveTheme.muted); HStack { Text("SESSIONS \(s.activity.sessions_live)"); Text("PROBLEMS \(s.problems)").foregroundStyle(s.problems > 0 ? GraveTheme.crit : GraveTheme.good) } }.font(.system(size: 9, design: .monospaced)) }
                     HStack { CapabilityButton(title: "DASHBOARD", host: grave.candidate.dns, path: grave.summary?.links.dashboard); CapabilityButton(title: "T3", host: grave.candidate.dns, path: grave.summary?.capabilities.t3); if grave.summary?.capabilities.terminal != nil { Button("TERMINAL") { graves.select(grave); selection = .terminal }.buttonStyle(GraveButton()) } }.disabled(!grave.reachable || graves.state == .scanning)
                     if let url = GravePresentation.t3SetupLink(host: grave.candidate.dns, path: grave.summary?.links.t3_setup) { Link("SET UP T3", destination: url).buttonStyle(GraveButton()).disabled(!grave.reachable || graves.state == .scanning) }
+                    if let url = GravePresentation.discordModelsLink(host: grave.candidate.dns, path: grave.summary?.links.discord_models) { Link("DISCORD MODELS", destination: url).buttonStyle(GraveButton()).disabled(!grave.reachable || graves.state == .scanning) }
                 }}.contentShape(Rectangle()).onTapGesture { graves.select(grave); showingAll = false }
             }
         }.frame(maxWidth: 980).padding(24) }.background(GraveTheme.page)
@@ -268,6 +269,7 @@ private struct GraveDetailView: View {
                 }.font(.system(size: 10, design: .monospaced)).foregroundStyle(GraveTheme.ink2) }
                 HStack { CapabilityButton(title: "DASHBOARD", host: grave.candidate.dns, path: summary.links.dashboard); CapabilityButton(title: "T3", host: grave.candidate.dns, path: summary.capabilities.t3); if summary.capabilities.terminal != nil { Button("TERMINAL") { graves.select(grave); selection = .terminal }.buttonStyle(GraveButton()) } }.disabled(!grave.reachable || graves.state == .scanning)
                 if let url = GravePresentation.t3SetupLink(host: grave.candidate.dns, path: summary.links.t3_setup) { Link("SET UP T3", destination: url).buttonStyle(GraveButton()).disabled(!grave.reachable || graves.state == .scanning) }
+                if let url = GravePresentation.discordModelsLink(host: grave.candidate.dns, path: summary.links.discord_models) { Link("DISCORD MODELS", destination: url).buttonStyle(GraveButton()).disabled(!grave.reachable || graves.state == .scanning) }
             }
         }.frame(maxWidth: 980).padding(24) }.background(GraveTheme.page)
     }
@@ -349,6 +351,7 @@ struct MacSettingsView: View {
                     if host.state == .hosted {
                         HStack {
                             Button("OPEN DASHBOARD") { host.openDashboard() }
+                            Button("DISCORD MODELS") { host.openDashboard(discord: true) }
                             Button("COPY PUBLISH COMMANDS") {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(host.manualServeCommand, forType: .string)
