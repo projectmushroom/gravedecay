@@ -135,6 +135,29 @@ test('overview fits phones and only offers published safe links', async ({ page 
   expect(dimensions.content).toBeLessThanOrEqual(dimensions.width);
 });
 
+test('loading Discord channels leaves the focused T3 pairing button in place', async ({ page }) => {
+  // The channel editor may finish loading after the deep link has focused T3.
+  let releaseModels;
+  const pending = new Promise(resolve => { releaseModels = resolve; });
+  await page.route('**/api/v1/discord/models', async route => {
+    await pending;
+    await route.fulfill({ json: { mode: 'ask', models: [], channels: [
+      { id: '123456789012345678', project: 'demo', mode: '', provider: '', model: '', effort: '', options_count: 0, revision: 'v1' },
+    ] } });
+  });
+  await page.goto('./#t3-setup');
+  await expect(page.locator('#settings-panel')).toBeVisible();
+  const pair = page.getByRole('button', { name: 'New T3 pairing token' });
+  await expect(pair).toBeInViewport();
+  await expect(pair).toBeFocused();
+  const before = await pair.boundingBox();
+  releaseModels();
+  await expect(page.locator('#discord-channel')).toBeVisible();
+  await expect(pair).toBeInViewport();
+  await expect(pair).toBeFocused();
+  expect(Math.abs((await pair.boundingBox()).y - before.y)).toBeLessThan(1);
+});
+
 test('T3 setup opens pairing controls without minting a token', async ({ page }) => {
   let actions = 0;
   await page.route('**/api/action-stream?**', route => {

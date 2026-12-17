@@ -629,22 +629,6 @@ body.remote-pending #panels,body.remote-pending #launcher,body.remote-pending #a
   </div>
 
   </div><div data-settings-section="connections">
-  <section id="discord-models" hidden aria-labelledby="discord-title">
-    <div class="sethead" id="discord-title" tabindex="-1">Discord · channel defaults</div>
-    <p class="dim" id="discord-info"></p>
-    <div id="discord-editor" hidden>
-      <div class="setrow"><label for="discord-channel">Project · channel ID</label><select id="discord-channel"></select></div>
-      <div class="setrow"><label for="discord-provider">Provider</label><select id="discord-provider"></select></div>
-      <div class="setrow"><label for="discord-model">Model</label><select id="discord-model"></select></div>
-      <div class="setrow"><label for="discord-effort">Reasoning effort</label><select id="discord-effort"></select></div>
-      <div class="setrow"><label for="discord-mode">Approval</label><select id="discord-mode"></select></div>
-      <p class="dim" id="discord-hint"></p>
-      <p id="discord-warning" hidden>Automatic mode lets everyone on the allowlist start work as the appliance owner without approval.</p>
-      <div class="setrow"><button class="mini" id="discord-save">Save channel</button>
-        <button class="mini" id="discord-reload">Reload</button></div>
-    </div>
-    <p id="discord-status" role="status"></p>
-  </section>
   <div class="sethead mac-linux-setting macagents-setting" id="t3-setup">Set up T3 on this plot</div>
   <div class="setrow mac-linux-setting macagents-setting"><p class="dim">Create a pairing link, then open it in the official T3 app or paste it into Add environment. Repeat for each plot you want to code on. Keep Tailscale connected on both devices.</p></div>
   <div class="setrow mac-linux-setting macagents-setting">
@@ -667,6 +651,24 @@ body.remote-pending #panels,body.remote-pending #launcher,body.remote-pending #a
       <option value="app">the official T3 app</option>
     </select>
   </div>
+
+  <!-- Keep asynchronously loaded channel settings below the T3 pairing target. -->
+  <section id="discord-models" hidden aria-labelledby="discord-title">
+    <div class="sethead" id="discord-title" tabindex="-1">Discord · channel defaults</div>
+    <p class="dim" id="discord-info"></p>
+    <div id="discord-editor" hidden>
+      <div class="setrow"><label for="discord-channel">Project · channel ID</label><select id="discord-channel"></select></div>
+      <div class="setrow"><label for="discord-provider">Provider</label><select id="discord-provider"></select></div>
+      <div class="setrow"><label for="discord-model">Model</label><select id="discord-model"></select></div>
+      <div class="setrow"><label for="discord-effort">Reasoning effort</label><select id="discord-effort"></select></div>
+      <div class="setrow"><label for="discord-mode">Approval</label><select id="discord-mode"></select></div>
+      <p class="dim" id="discord-hint"></p>
+      <p id="discord-warning" hidden>Automatic mode lets everyone on the allowlist start work as the appliance owner without approval.</p>
+      <div class="setrow"><button class="mini" id="discord-save">Save channel</button>
+        <button class="mini" id="discord-reload">Reload</button></div>
+    </div>
+    <p id="discord-status" role="status"></p>
+  </section>
 
   <div class="sethead">Integrations</div>
   <div class="setrow"><span class="setlabel">Linear API key <span id="linear-state"></span></span>
