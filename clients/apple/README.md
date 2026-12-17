@@ -128,6 +128,12 @@ docker run --rm -v "$PWD/GravedecayKit:/pkg" -w /pkg swift:6.0 swift test
 
 CI (`.github/workflows/apple.yml`) runs the package tests on Linux + macOS
 and builds both app targets unsigned. The release app is Universal 2.
+Both Mac runners test the terminal against a real loopback `ttyd`. Apple
+Silicon uses Homebrew. Intel uses the upstream XcodeGen archive and an
+isolated micromamba environment from `scripts/ttyd-osx-64.lock`. To refresh
+the fixture, resolve `ttyd` for `osx-64` on conda-forge, export the explicit
+package URLs with SHA-256 hashes, and verify the transport test on Intel.
+These tools are used only during CI.
 
 ```sh
 make project
