@@ -1665,6 +1665,9 @@ cmd_doctor() { # grave doctor [--no-page]
   check "storage monitor enabled" systemctl is-enabled --quiet gravedecay-storage.timer
   check "storage monitor active" systemctl is-active --quiet gravedecay-storage.timer
   check "managed agent worktrees valid and writable" agent_worktrees_check
+  if grep -qx '# BEGIN gravedecay storage' /etc/fstab 2>/dev/null; then
+    check "managed storage mounts match fstab" python3 "$GRAVE_ROOT/scripts/storage-layout.py" check
+  fi
   if [[ "${MULTI_USER:-0}" == 0 ]]; then
     check "scheduled agent runner installed" test -r "$GRAVE_ROOT/scripts/agent-jobs.py"
     check "scheduled prompts and service valid" env GRAVE_ROOT="$GRAVE_ROOT" PREVIEW_RANGE="$PREVIEW_RANGE" PREVIEW_RESERVED="$PREVIEW_RESERVED" python3 "$GRAVE_ROOT/scripts/agent-jobs.py" check
@@ -2783,6 +2786,9 @@ cmd_uninstall() { # grave uninstall [--purge] [--yes] [--dry-run]
     shift
   done
 
+  if (( ! UNINSTALL_DRY )) && grep -qx '# BEGIN gravedecay storage' /etc/fstab 2>/dev/null; then
+    bad "Reverse managed storage before uninstalling (docs/STORAGE.md)"; return 1
+  fi
   local grave_bin grave_dir grave_needs_root=1
   grave_bin="$(readlink -f "$0")"; grave_dir="$(dirname "$grave_bin")"
   # Immutable hosts install the CLI into ~/.local/bin, which needs no root to
@@ -3034,6 +3040,7 @@ grave — gravedecay appliance control 🪦
   grave status               overview: services, containers, agents, system
   grave storage-check        report capacity and required mounts
   grave doctor               verify every platform invariant
+  grave storage [plan|check]  list mounted data volumes or verify managed storage
   grave bench [quick|capacity|sustained|status|cancel]  benchmark this dev box
   grave users [status|list|add|inspect|disable|remove]
   grave projects [list|grant|revoke|git-config]
@@ -3135,6 +3142,14 @@ EOF
 }
 
 # ------------------------------------------------------------------ main ----
+# Direct CLI calls can bypass systemd's RequiresMountsFor dependencies.
+case "${1:-help}" in
+  backup|restore|start|restart|agents|digger|t3|t3code)
+    if grep -qx '# BEGIN gravedecay storage' /etc/fstab 2>/dev/null; then
+      python3 -I "$GRAVE_ROOT/scripts/storage-layout.py" check >/dev/null || exit 1
+    fi ;;
+esac
+
 case "${1:-help}" in
   __install-cli) shift; cmd_install_cli_root "$@" ;;
   __dashboard-health) cmd_dashboard_health ;;
@@ -3186,6 +3201,12 @@ case "${1:-help}" in
                 python3 -I "$GRAVE_ROOT/scripts/diggers.py" __root "$@" ;;
   notify)     shift || true; cmd_notify "$@" ;;
   digest)     shift || true; cmd_digest "$@" ;;
+  storage)
+    case "${2:-plan}" in
+      plan) exec python3 "$GRAVE_ROOT/scripts/storage-layout.py" plan --root "$GRAVE_ROOT" ;;
+      check) exec python3 "$GRAVE_ROOT/scripts/storage-layout.py" check ;;
+      *) echo "usage: grave storage [plan|check]; see docs/STORAGE.md for migration" >&2; exit 1 ;;
+    esac ;;
   bench)      shift; exec python3 "$GRAVE_ROOT/scripts/benchmark.py" --root "$GRAVE_ROOT" "$@" ;;
   storage-check) shift; cmd_storage_check "$@" ;;
   doctor)     shift || true; cmd_doctor "$@" ;;

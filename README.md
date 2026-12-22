@@ -257,6 +257,7 @@ grave backup                              # bundles, configs, volumes; grave res
 | [docs/DISCORD.md](docs/DISCORD.md) | Discord remote, dashboard model picker and `/model` commands |
 | [docs/SECURITY.md](docs/SECURITY.md) | Threat model, sudoers scope, T3 Connect, the shared account |
 | [docs/INSTALL.md](docs/INSTALL.md) | Choosing the appliance account |
+| [docs/STORAGE.md](docs/STORAGE.md) | Data volume selection, migration and rollback |
 | [docs/PORTS.md](docs/PORTS.md) | Every port, documented or it does not exist |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Native first, layout, mode model |
 | [docs/API.md](docs/API.md) | Read-only summary contract for thin clients |

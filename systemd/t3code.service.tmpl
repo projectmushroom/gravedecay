@@ -1,4 +1,5 @@
 [Unit]
+RequiresMountsFor=@GRAVE_ROOT@/agents @GRAVE_ROOT@/diggers @GRAVE_ROOT@/backups @HOME@/.t3/runtime @HOME@/.local/lib/node_modules @HOME@/.cache @HOME@/.npm
 Description=T3 Code server (AI coding agent web UI)
 Documentation=https://github.com/pingdotgg/t3code
 After=network-online.target tailscaled.service

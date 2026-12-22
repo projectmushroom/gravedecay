@@ -99,3 +99,11 @@ Doctor checks the recorded account exists, is non-root, owns the home and data
 root, and matches installed owner services. Uninstall removes the generated
 administrator rule last, retains the Unix account and its home, and preserves
 the owner record with the default retained appliance data.
+
+## Separate storage on Linux
+
+Run `grave storage plan` to inspect available disks and mounted volumes.
+For a fresh install, `raise.sh --storage /mnt/devdata` places owner tools,
+agents, diggers and backups on an explicitly selected volume. Read
+[storage setup and recovery](STORAGE.md) for snapshot requirements, the
+`--tools-only` option and the offline migration procedure.
