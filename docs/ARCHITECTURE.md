@@ -131,8 +131,10 @@ backups/   timestamped: git bundles + config tars + volume tars
 docs/      this documentation, synced from the repo
 ```
 
-On btrfs, put `$GRAVE_ROOT` on its own subvolume with hourly snapper
-snapshots, and `/var/lib/docker` on a separate never-snapshotted subvolume.
+On Btrfs, [opt-in storage initialization](STORAGE.md#hourly-btrfs-snapshots)
+provisions an hourly Snapper timeline for `$GRAVE_ROOT`. It isolates
+`/var/lib/docker` on its own subvolume when that path uses Btrfs. Docker
+gets no Snapper policy. The two filesystems can be different devices.
 
 ## Modes
 

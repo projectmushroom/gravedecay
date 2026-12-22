@@ -100,14 +100,12 @@ LLM API keys are the sole exception and require explicit `grave provider`
 entitlement. `grave users status` and `grave doctor` must agree before and
 after user, grant, integration, or provider changes.
 
-## 5. Btrfs niceties (only if / is btrfs)
+## 5. Optional Btrfs provisioning
 
-- `$GRAVE_ROOT` on its own subvolume (e.g. `@srv`) with a snapper config
-  (hourly timeline).
-- `/var/lib/docker` on a dedicated subvolume (e.g. `@docker`) that snapper
-  **never** touches — container churn ruins snapshots.
-- Then set `CHECK_DOCKER_SUBVOL=1` and `CHECK_SNAPPER=1` in
-  `/etc/gravedecay/grave.conf` so doctor enforces it.
+After an ordinary raise, follow [the maintenance procedure](docs/STORAGE.md#hourly-btrfs-snapshots)
+from independent SSH and run `./raise.sh --storage-init` from a trusted checkout.
+Verify `grave doctor` and a test snapshot. This pauses services and may stop
+Docker. Schedule downtime and verify off-box recovery first.
 
 ## 6. If the hardware has quirks
 

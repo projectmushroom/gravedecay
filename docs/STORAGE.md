@@ -109,3 +109,74 @@ Preserve unrelated fstab edits.
   with `findmnt --verify`, reload systemd and restart the recorded services.
   Keep the separate copy until verification is complete. Reverse managed
   mounts before uninstalling or purging.
+
+## Hourly Btrfs snapshots
+
+For an installed, mutable, single-owner Linux host with system Docker, run
+`./raise.sh --storage-init` as a **separate maintenance operation** from a
+trusted checkout. First run an ordinary raise at this revision to install
+the doctor probes. Install btrfs-progs, Snapper (with its systemd timers),
+rsync and GNU coreutils. Use an independent SSH login or a console outside
+T3, tmux and the web terminal. Keep a verified off-box copy of both trees
+and copies of fstab and grave.conf. Allow for Docker downtime. Record active
+units and containers, stop diggers, pause jobs and close all other writers.
+
+This reads the installed `GRAVE_ROOT` and `SNAPPER_CONFIG` from
+`/etc/gravedecay/grave.conf`. Use the standard literal assignments. A
+non-Btrfs appliance root exits successfully without changes. Docker data
+on a separate non-Btrfs filesystem stays in place. Custom and rootless
+Docker layouts, live restore during Docker migration, existing conflicting
+mounts or Snapper policies, and nested volumes within trees to be copied
+require manual planning. A separate agent bind mount cannot be protected
+by a parent snapshot. Use the data volume's own timeline in that layout.
+
+During a copy the helper stops active appliance writers, the system Docker
+socket and the daemon. Containers may bind either tree.
+It requests restart only for previously active units. Check containers
+afterwards, including those without restart policies. Nothing formats a disk.
+
+For each ordinary directory it creates a sibling Btrfs subvolume inside
+a private root-owned directory, for example `/srv/.gravedecay-dev/data` or
+`/var/lib/.gravedecay-docker/data`. It requires reflinks and verifies copies
+with rsync checksums, ACLs, hard links, ownership and extended attributes.
+The new mounts are addressed by filesystem UUID and subvolume ID. Existing
+subvolumes stay in place. The original directories remain hidden under new
+mounts. Reflinks initially share extents, but old data continues to consume
+space as files change. Budget for this and for snapshot retention. This
+operation does not increase disk capacity.
+
+The helper configures Snapper for the appliance root, enables timeline
+creation and cleanup, and starts both system timers. The standard timeline
+timer runs hourly. These timers are system-wide and also run for other
+enabled Snapper configurations. Review existing policies first. Docker
+is excluded using a distinct [Btrfs subvolume](https://btrfs.readthedocs.io/en/latest/Subvolumes.html).
+Only after verification does it activate `CHECK_SNAPPER` and, when applicable,
+`CHECK_DOCKER_SUBVOL`. Repeating the command reuses existing subvolumes and
+policy. Verify `grave doctor`, `findmnt --verify`, the two paths with
+`findmnt -T`, `systemctl list-timers 'snapper-*'`, and `sudo snapper -c srv list`
+(substitute your config). Inspect a timeline snapshot for known files after
+the next hour. Test a planned reboot with console access.
+
+### Interruptions and reversal
+
+* Before fstab replacement, a handled mount or verification error unwinds
+  new mounts. After a power loss or forced interruption, keep writers stopped.
+  Compare live mounts, fstab, retained directories and private staging. If
+  no new writes occurred, unmount only uncommitted new mounts. Move abandoned
+  staging aside for inspection before retrying. Never delete a referenced
+  subvolume. Check and restart the recorded units after recovery.
+* Once fstab contains the new rows, treat those subvolumes as authoritative.
+  If Snapper or a timer failed, fix the reported configuration or package
+  and rerun the same command. Check any partially created `.snapshots` with
+  Snapper first. The helper refuses to overwrite an unrelated configuration.
+* For planned reversal stop all writers and Docker again. Take a fresh
+  external backup. Preserve snapshots you need separately. Disable only
+  the new policy, restore the previous doctor flags, and unmount the
+  provisioned paths. Copy current data **from the private subvolumes** back
+  into the now-visible original directories, excluding `.snapshots`. Check
+  capacity and inspect deletions. Verify the restored trees with checksums
+  before removing only the matching `# gravedecay Btrfs` rows and comments.
+  Validate fstab, reload systemd and restart the recorded services. Keep the
+  subvolumes until the recovered system and backups have been tested. Leave
+  shared Snapper timers running if other policies use them. Reverse these
+  managed mounts before uninstalling or purging the appliance.
