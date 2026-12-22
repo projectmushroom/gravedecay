@@ -1,0 +1,10 @@
+[Unit]
+Description=gravedecay storage pressure check
+After=local-fs.target
+OnFailure=gravedecay-notify@%n.service
+
+[Service]
+Type=oneshot
+User=@USER@
+Environment=PATH=@TOOLPATH@@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=@GRAVE_BIN@ storage-check --notify

@@ -12,6 +12,7 @@ Type=simple
 User=@USER@
 # Use the account's primary group (it need not share the username).
 WorkingDirectory=@GRAVE_ROOT@/repos
+ExecStartPre=@GRAVE_BIN@ storage-check --mounts
 ExecStart=@T3@ serve --mode web --host 127.0.0.1 --port @T3_PORT@ --base-dir @GRAVE_ROOT@/agents/t3code @GRAVE_ROOT@/repos
 Restart=always
 RestartSec=3

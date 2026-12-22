@@ -37,6 +37,29 @@ Retention: last `BACKUP_KEEP` completed backups (default 7; must be a positive
 integer). Failed runs never prune older backups. Copy `$GRAVE_ROOT/backups` off-box
 if the data matters — snapshots and on-box backups die with the disk.
 
+## Storage safeguards
+
+Run `grave storage-check` for the current verdict. Raise installs a five-minute
+timer. The probe checks free blocks and inodes on the system, owner home,
+appliance, repo, worktree, agent, digger and backup filesystems, plus any
+`STORAGE_MOUNTS` in grave.conf. For a separate data volume, list the actual
+mount points, for example `STORAGE_MOUNTS=("/data" "$GRAVE_ROOT/agents")`.
+T3, the owner dashboard, scheduled agents and backups refuse to start when a
+listed mount is missing. Configure boot ordering in fstab. A mounted filesystem
+alone does not establish that the right disk was attached.
+
+`grave doctor` checks the timer and runs the same probes. The configured disk
+percentages apply to blocks and inodes. Btrfs metadata has separate thresholds
+(75% warning, 90% critical) because ordinary free space can hide exhausted
+metadata. Unavailable metadata telemetry produces a warning. These are early
+indicators, since Btrfs may allocate additional metadata as needed.
+
+Manual and scheduled backups stop before staging on critical pressure.
+The backup volume needs free space for twice the last recorded archive size
+plus 10% of volume capacity (reserve capped at 5 GiB). This is an estimate.
+Allow extra room after a large import. Free space or repair mounts before
+retrying. `grave backup verify` remains available under pressure.
+
 ## Scheduling and verification
 
 raise.sh installs and enables `gravedecay-backup.timer`: a `grave backup`
@@ -56,8 +79,10 @@ into a private `.incomplete-<timestamp>.<random>/` directory. Only after every
 artifact succeeds and the inventory is recorded is that directory renamed to
 `<timestamp>/`. A second simultaneous backup fails immediately; a repeated
 timestamp is refused rather than overwritten. Interrupted or failed staging
-directories remain for inspection and are excluded from retention; remove them
-manually when no longer needed. New backup directories are mode 700. When root
+directories remain for inspection. After a successful run, under the same lock,
+the CLI removes older timestamped partial directories aged over seven days
+only after rechecking the new archive checksums. Set `BACKUP_PARTIAL_DAYS=0`
+to keep them indefinitely. New backup directories are mode 700. When root
 creates a backup (including during multi-user migration), completed artifacts,
 freshness markers, and the run lock belong to the appliance owner, determined
 by `$GRAVE_ROOT` ownership. Doctor and the next owner-run backup retain access;

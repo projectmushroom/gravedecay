@@ -22,6 +22,7 @@ class BackupRecoveryTests(unittest.TestCase):
         for name in ("repos", "config", "docker", "docs", "scripts", "logs", "backups", "home", "tools"):
             (self.root / name).mkdir()
         shutil.copyfile(ROOT / "libexec/backup-integrity.py", self.root / "scripts/backup-integrity.py")
+        shutil.copyfile(ROOT / "libexec/storage-health.py", self.root / "scripts/storage-health.py")
         self.conf = self.root / "grave.conf"
         self.conf.write_text(
             f"GRAVE_ROOT={shlex.quote(str(self.root))}\n"
@@ -173,6 +174,29 @@ tar -czf - -C "$TEST_VOLUME_SOURCE" .
         self.assertTrue(newest.exists())
         for name in ("migration-old", "removed-workspaces", ".incomplete-old"):
             self.assertTrue((self.backups / name).is_dir())
+
+    def test_superseded_partial_retention_under_backup_lock(self):
+        stale = self.backups / ".incomplete-20010101-010101.aBC123"
+        recent = self.backups / ".incomplete-20010101-010102.aBC123"
+        future = self.backups / ".incomplete-99990101-010101.aBC123"
+        unrelated = self.backups / ".incomplete-manual"
+        link = self.backups / ".incomplete-20010101-010103.aBC123"
+        for directory in (stale, recent, future, unrelated):
+            directory.mkdir()
+            if directory != recent:
+                os.utime(directory, (1, 1))
+        link.symlink_to(unrelated)
+        self.backup()
+        self.assertFalse(stale.exists())
+        for path in (recent, future, unrelated, link):
+            self.assertTrue(path.exists())
+
+    def test_missing_mount_blocks_backup_before_staging(self):
+        with self.conf.open("a") as config:
+            config.write('STORAGE_MOUNTS=("$BACKUP_DIR")\n')
+        result = self.grave("backup", success=False)
+        self.assertIn("missing required mount", result.stdout)
+        self.assertEqual(list(self.backups.iterdir()), [])
 
     def test_clock_moving_backwards_never_prunes_the_just_published_backup(self):
         previous = self.backup()

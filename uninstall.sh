@@ -77,6 +77,7 @@ did() { (( DRY )) || ok "$*"; }
 # Keep this list in sync with UNINSTALL_UNITS in bin/grave (tests/test_uninstall.py
 # enforces it — a unit added to raise.sh must be removable by both paths).
 UNITS=(
+  gravedecay-storage.timer gravedecay-storage.service
   gravedecay-backup.timer gravedecay-digest.timer
   gravedecay-auto-thaw.timer gravedecay-auto-thaw.service
   gravedecay-backup.service gravedecay-digest.service gravedecay-agents.service

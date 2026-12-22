@@ -11,6 +11,7 @@ User=@USER@
 Environment=HOME=@HOME@
 Environment=GRAVE_ROOT=@GRAVE_ROOT@
 Environment=PATH=@TOOLPATH@@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=@GRAVE_BIN@ storage-check --mounts
 ExecStart=@GRAVE_BIN@ agents __scheduler
 Restart=on-failure
 RestartSec=10

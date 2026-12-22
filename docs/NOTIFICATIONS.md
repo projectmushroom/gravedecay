@@ -193,3 +193,8 @@ when everything passes again (`$GRAVE_ROOT/logs/doctor-failing` holds the last
 set). Threshold checks such as disk usage (`DISK_WARN_PCT`/`DISK_CRIT_PCT`)
 have a middle state: a warning (`!`) passes doctor and never pages; the morning
 digest mentions it.
+
+The separate storage timer checks every five minutes. It reports changes to
+the warning or critical set and recovery through the `doctor` event class.
+With no push channel configured, notices appear locally in the dashboard
+inbox. See [storage safeguards](RECOVERY.md#storage-safeguards).
