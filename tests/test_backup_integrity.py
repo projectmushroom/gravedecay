@@ -71,6 +71,107 @@ class BackupRecoveryTests(unittest.TestCase):
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
 
+    def setup_remote(self):
+        shutil.copy(ROOT / "libexec/backup-remote.py", self.root / "scripts")
+        keys = self.root / "config/secrets/remote"
+        keys.mkdir(parents=True, mode=0o700)
+        for name in ("identity", "password", "known_hosts"):
+            (keys / name).write_text("fixture-password-never-log\n")
+            (keys / name).chmod(0o600)
+        self.remote = self.root / "offsite"
+        self.conf.write_text(self.conf.read_text() + f"BACKUP_REMOTE=sftp:backup@100.64.0.10:{self.remote}\n")
+        return keys
+
+    def test_remote_failure_keeps_local_publication_and_status_separate(self):
+        earlier = self.backup()
+        self.env["TEST_BACKUP_TS"] = "20260914-010101"
+        keys = self.setup_remote()
+        marker = self.backups / ".last-remote"
+        marker.write_text("previous")
+        (keys / "identity").chmod(0o644)
+        result = self.grave("backup", "--include-secrets", success=False)
+        self.assertIn("remote/identity", result.stderr)
+        self.assertNotIn("fixture-password", result.stdout + result.stderr)
+        self.assertEqual(marker.read_text(), "previous")
+        self.assertFalse(earlier.exists())
+        (keys / "identity").chmod(0o600)
+        (self.root / "tools/restic").touch(mode=0o700)
+        self.assertIn("last remote upload failed", self.grave("backup", "remote-status", success=False).stderr)
+        ts = self.env["TEST_BACKUP_TS"]
+        self.assertTrue((self.backups / ".last-verified").exists())
+        self.grave("backup", "verify", ts)
+        with tarfile.open(self.backups / ts / "configs/grave-platform.tar.gz") as tar:
+            self.assertFalse(any(n.startswith("config/secrets/remote") for n in tar.getnames()))
+
+    def test_remote_input_and_stale_receipt(self):
+        self.grave("backup", "--remote", success=False)
+        self.setup_remote()
+        (self.root / "tools/restic").touch(mode=0o700)
+        self.grave("restore", "--from-remote", "../oops", success=False)
+        marker = self.backups / ".last-remote"
+        receipt = dict(repo=f"sftp:backup@100.64.0.10:{self.remote}", time=0,
+                       stamp=self.env["TEST_BACKUP_TS"], id="f"*64)
+        marker.write_text(json.dumps(receipt))
+        self.assertIn("stale", self.grave("backup", "remote-status", success=False).stderr)
+        self.conf.write_text(self.conf.read_text().replace("100.64.0.10", "192.0.2.1"))
+        self.assertIn("tailnet", self.grave("backup", "remote-status", success=False).stderr)
+
+    def test_fresh_machine_retrieves_repo_and_dirty_agent_over_sftp(self):
+        server = next((p for p in ("/usr/lib/openssh/sftp-server", "/usr/lib/ssh/sftp-server",
+                                   "/usr/libexec/openssh/sftp-server") if Path(p).is_file()), None)
+        if not server or not shutil.which("restic"):
+            self.skipTest("install restic and openssh-sftp-server")
+        keys = self.setup_remote()
+        # Real restic encryption and SFTP framing. Substitute only the SSH
+        # transport with a local pipe, with no sockets or real credentials.
+        ssh = self.root / "tools/ssh"
+        ssh.write_text(f"""#!/bin/sh
+echo "$@" >> {self.root}/ssh-args
+exec {server}
+""")
+        ssh.chmod(0o700)
+        self.grave("backup", "remote-init")
+        self.assertIn("StrictHostKeyChecking=yes", (self.root / "ssh-args").read_text())
+        repo = self.repo.rename(self.root / "repos/project")
+        work = self.root / "worktrees/project/one"
+        self.git("-C", repo, "worktree", "add", "-b", "dirty", work)
+        meta = self.root / "agents/one/meta.json"
+        meta.parent.mkdir(parents=True)
+        meta.write_text(json.dumps(dict(worktree=True, repo="project", dir=str(work))))
+        (work / "example").write_text("index version\n")
+        self.git("-C", work, "add", "example")
+        (work / "example").write_text("dirty version\n")
+        (work / "new").write_text("untracked\n")
+        self.grave("backup", "--remote")
+        ts = self.env["TEST_BACKUP_TS"]
+        self.grave("backup", "remote-status")
+        self.assertIn(ts, self.grave("backup", "remote-list").stdout)
+        self.grave("restore", "--from-remote", ts, success=False)
+        # Separate installation with only the escrowed keys and fresh helpers.
+        replacement = self.root / "new-host"
+        replacement.mkdir()
+        shutil.copytree(keys, replacement / "config/secrets/remote")
+        shutil.copytree(self.root / "scripts", replacement / "scripts")
+        (replacement / "repos").mkdir()
+        self.conf.write_text(self.conf.read_text().replace(f"GRAVE_ROOT={self.root}", f"GRAVE_ROOT={replacement}"))
+        for name in ("agents", "worktrees", "repos", "backups", "config"):
+            shutil.rmtree(self.root / name)
+        self.grave("restore", "--from-remote", ts)
+        self.grave("backup", "verify", ts)
+        self.assertFalse((replacement / "backups/.last-verified").exists())
+        self.grave("restore", ts, "repo", "project")
+        checkout = replacement / "repos/project-restored"
+        self.assertEqual((checkout / "example").read_text(), "recover me\n")
+        with tarfile.open(replacement / f"backups/{ts}/configs/agent-worktrees.tar.gz") as archive:
+            patch = replacement / "index.patch"
+            patch.write_bytes(archive.extractfile("recovery/one/staged.patch").read())
+            self.git("-C", checkout, "apply", "--index", patch)
+            for name in ("example", "new"):
+                (checkout / name).write_bytes(archive.extractfile("worktrees/project/one/" + name).read())
+        self.assertEqual(self.git("-C", checkout, "show", ":example"), "index version\n")
+        self.assertEqual((checkout / "example").read_text(), "dirty version\n")
+        self.assertEqual((checkout / "new").read_text(), "untracked\n")
+
     def test_volume_stream_is_private_and_failed_producer_cannot_publish(self):
         data=self.root/'volume-source'; data.mkdir(); (data/'dirty').write_text('database fixture')
         self.env['TEST_VOLUME_SOURCE']=str(data)

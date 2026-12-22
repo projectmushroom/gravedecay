@@ -72,6 +72,10 @@ BACKUP_MAX_AGE_DAYS=2
 
 # Days to retain superseded partial runs. Zero disables automatic cleanup.
 BACKUP_PARTIAL_DAYS=7
+
+# Optional encrypted restic SFTP replication. See docs/RECOVERY.md for keys.
+BACKUP_REMOTE=""          # sftp:backup@100.64.0.25:/srv/restic/grave
+BACKUP_REMOTE_MAX_AGE_DAYS=2
 # Exact mount points that must be present, e.g. ("/data" "$GRAVE_ROOT/agents").
 STORAGE_MOUNTS=()
 
