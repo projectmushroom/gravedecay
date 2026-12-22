@@ -1581,7 +1581,7 @@ appliance_owner_ok() {
   [[ -d "$home" && "$(stat -c %U "$GRAVE_ROOT")" == "$owner" && "$(stat -c %U "$home")" == "$owner" ]] || return 1
   # Only owner services belong here. gravedecay-net deliberately runs as root
   # to manage networking; workspace services have their own Unix identities.
-  for unit in gravedecay t3code gravedecay-term gravedecay-upgrade gravedecay-backup gravedecay-digest gravedecay-gamewatch gravedecay-keepalive gravedecay-selfheal gravedecay-discord; do
+  for unit in gravedecay t3code gravedecay-term gravedecay-upgrade gravedecay-backup gravedecay-storage gravedecay-digest gravedecay-gamewatch gravedecay-keepalive gravedecay-selfheal gravedecay-discord; do
     properties=$(systemctl show -p LoadState -p User "$unit") || return 1
     grep -qx 'LoadState=loaded' <<<"$properties" || continue
     actual=$(sed -n 's/^User=//p' <<<"$properties")
@@ -1618,6 +1618,41 @@ probe_report() { # probe_report <name> <command…>: the command prints level<TA
   done <<<"$report"
 }
 
+storage_probe() {
+  local action=$1
+  shift
+  python3 "$GRAVE_ROOT/scripts/storage-health.py" "$action" "$GRAVE_ROOT" "$BACKUP_DIR" \
+    "$DISK_WARN_PCT" "$DISK_CRIT_PCT" ${STORAGE_MOUNTS[@]+"${STORAGE_MOUNTS[@]}"} "$@"
+}
+
+cmd_storage_check() {
+  case "${1:-}" in
+    --mounts) storage_probe mounts; return ;;
+    "") storage_probe preflight; return ;;
+    --notify) ;;
+    *) echo "usage: grave storage-check [--notify|--mounts]" >&2; return 2 ;;
+  esac
+  local report state="$GRAVE_ROOT/logs/storage-alert" before="" key title priority=default body
+  report=$(storage_probe report)
+  printf '%s\n' "$report"
+  key=$(awk -F: '/^(warn|fail)\t/ {print $1}' <<<"$report")
+  if [[ -f "$state" ]]; then before=$(cat "$state"); fi
+  [[ "$key" != "$before" ]] || return 0
+  title="Storage recovered"; body="All storage checks pass."
+  if [[ -n "$key" ]]; then
+    title="Storage warning"
+    if grep -q '^fail' <<<"$key"; then title="Storage critical"; priority=high; fi
+    body=$(awk '/^(warn|fail)\t/' <<<"$report")
+  fi
+  [[ " $NOTIFY_EVENTS " == *" doctor "* ]] || return 0
+  if notify_configured; then
+    (cmd_notify --event doctor --priority "$priority" --link "/grave/?tab=system" "$title" "$body")
+  else
+    notify_record "$title" "$body" "/grave/?tab=system" doctor false
+  fi
+  (umask 077; printf '%s\n' "$key" >"$state")
+}
+
 cmd_doctor() { # grave doctor [--no-page]
   # --no-page suppresses the failure notification: `grave digest` embeds the
   # doctor verdict in its own single morning page, and two pages about one
@@ -1626,7 +1661,9 @@ cmd_doctor() { # grave doctor [--no-page]
   [[ "${1:-}" == "--no-page" ]] && no_page=1
   FAILURES=0; WARNINGS=0; FAILED=""
   hdr "grave doctor"
-  levels "disk used on $GRAVE_ROOT (%)" "$(df -P "$GRAVE_ROOT" | awk 'NR==2{sub(/%/,"",$5); u=$5} END{print u+0}')" "$DISK_WARN_PCT" "$DISK_CRIT_PCT"
+  probe_report storage storage_probe report
+  check "storage monitor enabled" systemctl is-enabled --quiet gravedecay-storage.timer
+  check "storage monitor active" systemctl is-active --quiet gravedecay-storage.timer
   check "managed agent worktrees valid and writable" agent_worktrees_check
   if [[ "${MULTI_USER:-0}" == 0 ]]; then
     check "scheduled agent runner installed" test -r "$GRAVE_ROOT/scripts/agent-jobs.py"
@@ -2215,6 +2252,7 @@ cmd_backup() (
     || { bad "BACKUP_KEEP must be a positive integer"; exit 1; }
   need_root_helper
   umask 077
+  storage_probe mounts
   mkdir -p "$BACKUP_DIR"
   # Migration invokes this as root, but the owner runs doctor and the nightly
   # timer. Keep private output usable by that account (not SUDO_USER, which may
@@ -2227,6 +2265,7 @@ cmd_backup() (
   exec {backup_lock}>"$BACKUP_DIR/.backup.lock"
   flock -n "$backup_lock" || { bad "another backup is running"; exit 1; }
   [[ -z "$backup_owner" ]] || chown "$backup_owner" "$BACKUP_DIR/.backup.lock"
+  storage_probe preflight
   local ts dest final failures=0
   ts=$(date +%Y%m%d-%H%M%S); final="$BACKUP_DIR/$ts"
   [[ ! -e "$final" && ! -L "$final" ]] \
@@ -2350,6 +2389,7 @@ cmd_backup() (
   [[ -z "$backup_owner" ]] || chown -R --no-dereference "$backup_owner" "$dest"
   mv -T "$dest" "$final"
   dest="$final"
+  storage_probe prune --published "$ts" --days "${BACKUP_PARTIAL_DAYS:-7}"
   printf '%s\n' "$ts" >"$BACKUP_DIR/.last-backup.tmp"
   [[ -z "$backup_owner" ]] || chown "$backup_owner" "$BACKUP_DIR/.last-backup.tmp"
   mv -f "$BACKUP_DIR/.last-backup.tmp" "$BACKUP_DIR/.last-backup"
@@ -2537,6 +2577,7 @@ cmd_multiuser_cleanup() {
 # Anything we deliberately leave behind is REPORTED at the end, so "what is
 # still on this box" is never a guess.
 UNINSTALL_UNITS=(
+  gravedecay-storage.timer gravedecay-storage.service
   gravedecay-backup.timer gravedecay-digest.timer
   gravedecay-auto-thaw.timer gravedecay-auto-thaw.service
   gravedecay-backup.service gravedecay-digest.service gravedecay-agents.service
@@ -2949,6 +2990,7 @@ cmd_help() {
 grave — gravedecay appliance control 🪦
 
   grave status               overview: services, containers, agents, system
+  grave storage-check        report capacity and required mounts
   grave doctor               verify every platform invariant
   grave bench [quick|capacity|sustained|status|cancel]  benchmark this dev box
   grave users [status|list|add|inspect|disable|remove]
@@ -3100,6 +3142,7 @@ case "${1:-help}" in
   notify)     shift || true; cmd_notify "$@" ;;
   digest)     shift || true; cmd_digest "$@" ;;
   bench)      shift; exec python3 "$GRAVE_ROOT/scripts/benchmark.py" --root "$GRAVE_ROOT" "$@" ;;
+  storage-check) shift; cmd_storage_check "$@" ;;
   doctor)     shift || true; cmd_doctor "$@" ;;
   users)      shift || true; exec sudo -n "$0" __users "$@" ;;
   projects)

@@ -678,6 +678,7 @@ install -m 644 "$REPO_DIR/dashboard/operations.py" "$GRAVE_ROOT/scripts/operatio
 install -m 644 "$REPO_DIR/dashboard/api_contract.py" "$GRAVE_ROOT/scripts/api_contract.py"
 install -m 755 "$REPO_DIR/dashboard/keeper.py" "$GRAVE_ROOT/scripts/keeper.py"
 install -m 755 "$REPO_DIR/libexec/workspace-env.py" "$GRAVE_ROOT/scripts/workspace-env.py"
+install -m 644 "$REPO_DIR/libexec/storage-health.py" "$GRAVE_ROOT/scripts/storage-health.py"
 install -m 755 "$REPO_DIR/libexec/backup-integrity.py" "$GRAVE_ROOT/scripts/backup-integrity.py"
 install -m 755 "$REPO_DIR/libexec/agent-task.py" "$GRAVE_ROOT/scripts/agent-task.py"
 install -m 755 "$REPO_DIR/libexec/agent-jobs.py" "$GRAVE_ROOT/scripts/agent-jobs.py"
@@ -823,7 +824,7 @@ if ! command -v t3 >/dev/null; then
 fi
 sed -e "s|@USER@|$RUN_USER|g" -e "s|@GRAVE_ROOT@|$GRAVE_ROOT|g" \
     -e "s|@T3_PORT@|$T3_PORT|g" -e "s|@HOME@|$HOME_DIR|g" \
-    -e "s|@T3@|$T3_BIN|g" -e "s|@TOOLPATH@|$TOOLPATH|g" \
+    -e "s|@GRAVE_BIN@|$GRAVE_BIN|g" -e "s|@T3@|$T3_BIN|g" -e "s|@TOOLPATH@|$TOOLPATH|g" \
     "$REPO_DIR/systemd/t3code.service.tmpl" | install_unit t3code.service
 sudo systemctl daemon-reload
 if [[ "${MULTI_USER:-0}" == 1 ]]; then
@@ -902,6 +903,14 @@ if [[ "${MULTI_USER:-0}" == 1 ]]; then
 else
   wait_http "http://127.0.0.1:$NET_PORT/healthz" "gravenet answering on :$NET_PORT"
 fi
+
+step "Storage monitor"
+sed -e "s|@USER@|$RUN_USER|g" -e "s|@HOME@|$HOME_DIR|g" \
+    -e "s|@TOOLPATH@|$TOOLPATH|g" -e "s|@GRAVE_BIN@|$GRAVE_BIN|g" \
+    "$REPO_DIR/systemd/gravedecay-storage.service.tmpl" | install_unit gravedecay-storage.service
+install_unit gravedecay-storage.timer <"$REPO_DIR/systemd/gravedecay-storage.timer.tmpl"
+sudo systemctl daemon-reload
+enable_restart gravedecay-storage.timer
 
 # Nightly verified backup (#112). Installed and enabled on every box: an
 # always-on appliance holding the repos must not depend on a human remembering

@@ -73,6 +73,7 @@ with tempfile.TemporaryDirectory(prefix='grave-backup-roundtrip-',dir='/run') as
     for name in ('config','docs','scripts','docker','logs','repos'):
         path=appliance/name; path.mkdir(); os.chown(path,owner.pw_uid,owner.pw_gid)
     shutil.copy('/repo/libexec/backup-integrity.py',appliance/'scripts/backup-integrity.py')
+    shutil.copy('/repo/libexec/storage-health.py',appliance/'scripts/storage-health.py')
     conf=base/'grave.conf'
     conf.write_text(f'GRAVE_ROOT={appliance}\nBACKUP_DIR={appliance}/backups\nBACKUP_KEEP=2\nAGENT_CONFIG_DIRS=()\nDOCKER_ROOTLESS=1\n')
     env={**os.environ,'GRAVE_ROOT':str(appliance),'GRAVE_CONF':str(conf),'GRAVE_WORKSPACE_START':'0'}
