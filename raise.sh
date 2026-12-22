@@ -3,6 +3,7 @@
 # administrator (sudo is used where needed); choose the appliance owner once.
 #
 #   ./raise.sh [--profile <profile>] [--root <dir>] [--user grave|current|<name>]
+#              [--storage <mounted-volume> [--tools-only]]
 #
 # Designed to be agent-supervised: it does the deterministic 90 %, prints
 # clearly what it skipped, and leaves distro oddities to you/your agent.
@@ -10,6 +11,8 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GRAVE_ROOT="/srv/dev"
+STORAGE_VOLUME=""
+STORAGE_TOOLS_ONLY=0
 PROFILE=""
 OWNER_REQUEST=""
 T3_PORT=4711
@@ -19,6 +22,8 @@ NET_PORT=4714
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --storage) STORAGE_VOLUME="${2:?--storage requires a mounted volume}"; shift 2 ;;
+    --tools-only) STORAGE_TOOLS_ONLY=1; shift ;;
     --profile) PROFILE="$2"; shift 2 ;;
     --root)    GRAVE_ROOT="$2"; shift 2 ;;
     --user)    OWNER_REQUEST="${2:?--user requires grave, current, or a username}"; shift 2 ;;
@@ -26,6 +31,10 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown arg: $1"; exit 1 ;;
   esac
 done
+
+if (( STORAGE_TOOLS_ONLY )) && [[ -z "$STORAGE_VOLUME" ]]; then
+  echo "--tools-only requires --storage" >&2; exit 1
+fi
 
 # Decide identity before package installs, service rendering, or tree claims.
 # Existing appliances retain their owner even when an administrator reruns us.
@@ -56,6 +65,8 @@ if [[ "$RUN_USER" != "$INSTALL_CALLER" ]]; then
     owner_error "$RUN_USER cannot read this checkout; rerun from that owner's checkout"; exit 1;
   }
   owner_args=(--root "$GRAVE_ROOT" --user "$RUN_USER")
+  [[ -z "$STORAGE_VOLUME" ]] || owner_args+=(--storage "$STORAGE_VOLUME")
+  (( ! STORAGE_TOOLS_ONLY )) || owner_args+=(--tools-only)
   [[ -z "$PROFILE" ]] || owner_args+=(--profile "$PROFILE")
   # sudo's login mode selects the account's real HOME and normal PATH. Do not
   # carry the administrator's provider tokens, GitHub config, or XDG paths in.
@@ -325,6 +336,7 @@ elif command -v pacman >/dev/null; then
   # outside the scoped NOPASSWD grant and dies at a password prompt there.
   PACMAN_PKGS=(git tmux curl jq python docker docker-compose nodejs npm ufw nftables
     lm_sensors python-pillow python-cryptography ttyd openssh tailscale)
+  [[ -z "$STORAGE_VOLUME" ]] || PACMAN_PKGS+=(rsync)
   if pacman -T "${PACMAN_PKGS[@]}" >/dev/null; then
     skip "packages already installed — no privileged install"
   else
@@ -338,6 +350,7 @@ elif command -v zypper >/dev/null; then
   # Check zypper before apt-get: older Leap releases can ship an apt-get
   # compatibility frontend which is not Debian's package manager.
   ZYPPER_PKGS=(git tmux curl jq docker nftables sensors)
+  [[ -z "$STORAGE_VOLUME" ]] || ZYPPER_PKGS+=(rsync)
   if [[ -f "$GRAVE_ROOT/config/leap42-compat" ]]; then
     # The explicit legacy bootstrap supplies these runtimes; Leap 42.3 has
     # no python311/nodejs22 packages. Do not undo its pinned toolchain.
@@ -352,7 +365,7 @@ elif command -v apt-get >/dev/null; then
   # non-fatal: headless re-raise (#89) has no password for out-of-scope sudo,
   # and the install below already tolerates failure the same way
   sudo apt-get update -qq || skip "apt-get update failed (headless re-raise?) — continuing"
-  sudo apt-get install -y git tmux curl jq python3 docker.io docker-compose-v2 \
+  sudo apt-get install -y ${STORAGE_VOLUME:+rsync} git tmux curl jq python3 docker.io docker-compose-v2 \
     nodejs npm ufw nftables lm-sensors python3-pil python3-cryptography ttyd || skip "some packages failed — fix names for your distro and rerun"
   ok "packages present"
 elif command -v dnf >/dev/null; then
@@ -363,6 +376,7 @@ elif command -v dnf >/dev/null; then
   AMZN_LINUX=0
   grep -qE '^ID="?amzn"?$' /etc/os-release 2>/dev/null && AMZN_LINUX=1
   DNF_PKGS=(git tmux curl jq python3 docker nftables lm_sensors python3-pillow python3-cryptography)
+  [[ -z "$STORAGE_VOLUME" ]] || DNF_PKGS+=(rsync)
   DNF_FLAGS=()
   if [[ "$AMZN_LINUX" == 1 ]]; then
     DNF_PKGS+=(nodejs22 nodejs22-npm gcc-c++ make firewalld)
@@ -462,6 +476,15 @@ fi
 # captured above, and a fetched ttyd lands in /usr/local/bin, not /usr/bin.
 TTYD_BIN="$(command -v ttyd 2>/dev/null || echo "$TTYD_BIN")"
 
+storage_helper="$REPO_DIR/libexec/storage-layout.py"
+if [[ "$IMMUTABLE" == 0 ]]; then
+  if grep -qx '# BEGIN gravedecay storage' /etc/fstab; then
+    "$PYTHON_BIN" "$storage_helper" check
+  elif [[ -z "$STORAGE_VOLUME" && ! -f /etc/gravedecay/grave.conf ]]; then
+    "$PYTHON_BIN" "$storage_helper" plan --root "$GRAVE_ROOT" || skip "could not inspect storage"
+  fi
+fi
+
 # -------------------------------------------------------------- 2. layout ----
 step "Layout at $GRAVE_ROOT"
 # mkdir/chown/find are NOT in the scoped sudoers — skip the privileged claim
@@ -490,6 +513,15 @@ fi
 chmod 700 "$GRAVE_ROOT/config/secrets"
 printf '%s\n' "$RUN_USER" >"$GRAVE_ROOT/config/owner"
 chmod 644 "$GRAVE_ROOT/config/owner"
+if [[ -n "$STORAGE_VOLUME" ]]; then
+  [[ "$IMMUTABLE" == 0 && "$PYTHON_BIN" == /usr/bin/* ]] || {
+    echo "Storage migration requires a mutable host and system Python" >&2; exit 1;
+  }
+  storage_args=(migrate "$STORAGE_VOLUME" --root "$GRAVE_ROOT")
+  (( ! STORAGE_TOOLS_ONLY )) || storage_args+=(--tools-only)
+  sudo "$PYTHON_BIN" -I "$storage_helper" "${storage_args[@]}"
+fi
+install -m 644 "$storage_helper" "$GRAVE_ROOT/scripts/storage-layout.py"
 if [[ ! -e "$HOME_DIR/Projects" ]]; then
   ln -s "$GRAVE_ROOT/repos" "$HOME_DIR/Projects"
   ok "~/Projects → $GRAVE_ROOT/repos"

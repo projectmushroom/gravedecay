@@ -34,6 +34,11 @@ done
 
 [[ $EUID -eq 0 ]] && { echo "Run as your normal user (sudo is used internally)."; exit 1; }
 
+if (( ! DRY )) && grep -qx '# BEGIN gravedecay storage' /etc/fstab 2>/dev/null; then
+  echo "Reverse managed storage before uninstalling (docs/STORAGE.md)" >&2
+  exit 1
+fi
+
 GRN=$'\e[32m'; YLW=$'\e[33m'; RED=$'\e[31m'; BLD=$'\e[1m'; RST=$'\e[0m'
 step() { printf '\n%b🪦 %s%b\n' "$BLD" "$*" "$RST"; }
 ok()   { printf '  %b✓%b %s\n' "$GRN" "$RST" "$*"; }
