@@ -265,3 +265,90 @@ account, and workspace home together: later failures may have published some
 of them. Retry only with a fresh identity/slug/account/home, never by overlaying
 a retained workspace. See [migration](MULTIUSER.md#migration) for the boundary
 and same-filesystem requirement.
+
+## Encrypted off-box recovery on Linux
+
+Use a dedicated [restic SFTP repository](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html#sftp)
+on a different machine in the tailnet. Each appliance needs its own repository.
+The supported address is an absolute SFTP path on a numeric Tailscale IPv4
+address. The helper opens no inbound port. Keep the server reachable only
+over the tailnet, restrict SSH access to the appliance and recovery operators,
+and restrict the remote user to SFTP and its backup directory. The source
+account can delete remote data. Use independent server-side snapshots or
+retention if you need protection against compromise of that account.
+
+### Provision and escrow
+
+1. Install restic and OpenSSH on the appliance. On the destination, provision
+   a dedicated account and writable directory. Confirm available space.
+2. As the appliance owner, create `$GRAVE_ROOT/config/secrets/remote` with
+   mode 0700. Place three separate, owner-only regular files there with mode
+   0600, without links. Use a dedicated unattended SSH private key in
+   `identity`, the independently verified server host key for the numeric
+   address in `known_hosts`, and a strong unique restic passphrase in
+   `password`. Authorize only the public SSH key on the destination.
+   The client requires host-key verification and disables SSH agent use.
+3. Store the password, repository location, host fingerprint and an SSH
+   recovery method separately in an approved vault. Test vault access from
+   another machine. The remote key directory is excluded even with
+   `--include-secrets`. Losing the restic password can make recovery impossible.
+4. Configure the following in the appliance's `/etc/gravedecay/grave.conf`.
+   Use the actual peer address and directory visible to its SFTP account.
+
+```sh
+BACKUP_REMOTE="sftp:backup@100.64.0.25:/srv/restic/grave"
+BACKUP_REMOTE_MAX_AGE_DAYS=2
+```
+
+Run `grave backup remote-init` once for an **empty new** repository, then
+`grave backup --remote`, `grave backup remote-list` and `grave backup remote-status`.
+Every successful local `grave backup`, including the nightly timer, now
+replicates automatically. The explicit flag refuses an empty destination.
+Leaving the setting empty keeps local-only behavior.
+
+### Failures and retention
+
+Local verification and retention proceed independently so an outage cannot
+accumulate unlimited local backups. Remote uploads happen under the backup
+lock after local publication. Restic must report a completed snapshot and
+the matching tag and ID must appear in the repository before `.last-remote`
+advances. A failed upload returns nonzero, records a failure separately and
+leaves the local backup usable. Doctor checks the latest result, destination,
+credential permissions and age. This checks the last upload receipt. Use
+`remote-list` and periodic recovery drills to check current remote availability.
+
+Check `journalctl -u gravedecay-backup.service`, `grave backup remote-status`,
+the local notification inbox and the unit failure notifier's journal. Verify
+the pinned host key out of band, check the password, destination quota and
+connectivity, and inspect restic locks before retrying with `grave backup`.
+A retry publishes a new timestamp. Notification failure does not turn upload
+failure into success. Test the notification channel with `grave notify`.
+Local retention never forgets remote snapshots. Monitor remote capacity and
+set a separate restic retention and verification schedule on a trusted host.
+
+### Replacement machine drill
+
+1. Raise a fresh appliance, join the tailnet, install the same backup tools
+   and set the original destination. Pause the backup timer until recovery
+   is complete. Retrieve the escrowed password. Restore the SSH identity or
+   authorize a new one, and reverify the host key. **Do not run remote-init.**
+2. As the new owner, run `grave backup remote-list` and choose a unique
+   timestamp. Ensure there is room for the entire restored backup and space
+   for the data you intend to apply.
+3. Run the following, substituting the selected timestamp and repository.
+
+```sh
+grave restore --from-remote 20260913-010101
+grave backup verify 20260913-010101
+grave restore 20260913-010101 repo myproject
+```
+
+Retrieval uses a private staging directory, restic verification and the
+complete local checksum inventory before publication. Ambiguous timestamps
+and existing local backups are refused. A fetch never applies database or
+workspace changes or renews either freshness marker. Inspect the new clone,
+then follow [agent recovery](#recovering-isolated-agent-work) to reapply the
+index and dirty files, or use the existing administrator-gated workspace
+restore procedure. Compare staged, unstaged and untracked files with your
+drill fixture. Re-enable timers only after checking recovered data, taking
+a new verified backup and confirming `grave doctor`.

@@ -1942,6 +1942,9 @@ cmd_doctor() { # grave doctor [--no-page]
       say "  ${YLW}– gravenet stopped${RST}"
     fi
   fi
+  if [[ -n "${BACKUP_REMOTE:-}" ]]; then
+    check "remote replication current (grave backup remote-status)" backup_remote status
+  fi
   check "backups dir writable"          test -w "$BACKUP_DIR"
   check "backup integrity helper installed" test -r "$GRAVE_ROOT/scripts/backup-integrity.py"
   if [[ -e "$BACKUP_DIR/.last-backup" || -L "$BACKUP_DIR/.last-backup" ]]; then
@@ -2210,6 +2213,17 @@ backup_tar() { # backup_tar <label> <out.tar.gz> <tar args…> — create + veri
   fi
 }
 
+backup_remote() {
+  local -a run=()
+  if (( EUID == 0 )) && [[ $(stat -c %u "$GRAVE_ROOT") != 0 ]]; then
+    # The multi-user migration also takes a backup. Keep transport and secrets
+    # under the owner identity even when the caller is the root helper.
+    run=(runuser -u "$(stat -c %U "$GRAVE_ROOT")" --)
+  fi
+  "${run[@]}" python3 -I "$GRAVE_ROOT/scripts/backup-remote.py" "$GRAVE_ROOT" "$BACKUP_DIR" \
+    "${BACKUP_REMOTE:-}" "${BACKUP_REMOTE_MAX_AGE_DAYS:-2}" "$@"
+}
+
 backup_integrity() {
   python3 "$GRAVE_ROOT/scripts/backup-integrity.py" "$@"
 }
@@ -2242,11 +2256,15 @@ cmd_backup() (
     backup_integrity verify "$BACKUP_DIR/$2"
     exit
   fi
+  case "$*" in
+    remote-init|remote-status|remote-list) backup_remote "${1#remote-}"; exit ;;
+    --remote) [[ -n "${BACKUP_REMOTE:-}" ]] || { bad "Set BACKUP_REMOTE first"; exit 1; }; shift ;;
+  esac
   local include_secrets=0
   case "$*" in
     "") ;;
     --include-secrets) include_secrets=1 ;;
-    *) bad "usage: grave backup [--include-secrets] | verify <timestamp>"; exit 1 ;;
+    *) bad "usage: grave backup [--include-secrets|--remote] | verify <timestamp>"; exit 1 ;;
   esac
   [[ "$BACKUP_KEEP" =~ ^[1-9][0-9]*$ ]] \
     || { bad "BACKUP_KEEP must be a positive integer"; exit 1; }
@@ -2303,7 +2321,7 @@ cmd_backup() (
   backup_tar "platform config" "$dest/configs/grave-platform.tar.gz" \
     "${excludes[@]}" --exclude='config/workspace-restores' --exclude='config/workspace-migrations' \
     --exclude='config/workspace-services' --exclude='config/workspaces.lock' --exclude='config/workspaces.json' \
-    --exclude='config/secrets/gateway-token' --exclude='config/secrets/admin-dashboard.env' --exclude='config/secrets/provider.env' \
+    --exclude='config/secrets/remote' --exclude='config/secrets/gateway-token' --exclude='config/secrets/admin-dashboard.env' --exclude='config/secrets/provider.env' \
     -C "$GRAVE_ROOT" config docker docs scripts
   if [[ -e "$GRAVE_ROOT/config/workspaces.json" || -e "$GRAVE_ROOT/workspaces" || -e "$GRAVE_ROOT/config/secrets/provider.env" ]]; then
     local workspace_options=()
@@ -2397,18 +2415,42 @@ cmd_backup() (
   [[ -z "$backup_owner" ]] || chown "$backup_owner" "$BACKUP_DIR/.last-verified.tmp"
   mv -f "$BACKUP_DIR/.last-verified.tmp" "$BACKUP_DIR/.last-verified"
 
-  # Retention runs only after success, and ignores staging/migration trees.
+  # Bound local usage even during a prolonged remote outage. Retention
+  # requires local success and ignores staging/migration trees.
   local old
   while IFS= read -r old; do
     [[ -d "$BACKUP_DIR/$old" && ! -L "$BACKUP_DIR/$old" ]] || continue
     rm -rf "$BACKUP_DIR/${old:?}"; say "  pruned old backup $old"
   done < <(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' \
     | grep -E '^[0-9]{8}-[0-9]{6}$' | grep -vFx "$ts" | sort -r | tail -n +"$BACKUP_KEEP")
+  if [[ -n "${BACKUP_REMOTE:-}" ]] && ! backup_remote push "$ts"; then
+    bad "Local backup $ts verified. Remote replication failed. Run grave backup remote-status and check the service journal."
+    log "backup: $ts remote upload failed (local backup retained)"
+    # The scheduled unit already has OnFailure. Keep a local explanation
+    # even if no push channel is configured or notification delivery fails.
+    if (( EUID != 0 )); then
+      notify_record "Remote backup failed" "Local copy $ts verified. Check grave backup remote-status and the backup journal." "/grave/?tab=system" unit-failure false
+    fi
+    exit 1
+  fi
+
   log "backup: $ts complete"
   ok "backup complete: $dest"
 )
 
 cmd_restore() {
+  if [[ "${1:-}" == --from-remote ]]; then
+    [[ $# == 2 && "$2" =~ ^[0-9]{8}-[0-9]{6}$ ]] || { bad "usage: grave restore --from-remote <timestamp>"; return 1; }
+    (
+      umask 077
+      storage_probe mounts
+      mkdir -p "$BACKUP_DIR"
+      exec {backup_lock}>"$BACKUP_DIR/.backup.lock"
+      flock -n "$backup_lock" || { bad "another backup is running"; exit 1; }
+      backup_remote fetch "$2"
+    )
+    return
+  fi
   local ts="${1:-}"
   if [[ -z "$ts" ]]; then
     hdr "Available backups"
@@ -3076,6 +3118,9 @@ grave — gravedecay appliance control 🪦
   grave backup               bundle repos, configs, docker volumes — every
                              artifact verified; a timer runs one nightly and
                              doctor enforces freshness (docs/RECOVERY.md)
+  grave backup --remote      require configured replication (automatic when configured)
+  grave backup remote-init|remote-list|remote-status
+  grave restore --from-remote <ts>  fetch and verify without applying
   grave backup verify <ts>   read and checksum every artifact without restoring
   grave restore [backup]     list / restore backups (checksum preflight)
   grave uninstall            remove the platform: units, CLIs, /etc/gravedecay,
