@@ -1684,10 +1684,11 @@ cmd_doctor() { # grave doctor [--no-page]
     check "lid switch ignored"          bash -c '[[ $(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitch) == *ignore* ]]'
   fi
   if [[ "${CHECK_DOCKER_SUBVOL:-0}" == 1 ]]; then
-    check "/var/lib/docker on own subvol" bash -c 'findmnt -n /var/lib/docker | grep -q subvol'
+    check "Docker subvolume excluded from Snapper" python3 -I "$GRAVE_ROOT/scripts/btrfs-init.py" check-docker
   fi
   if [[ "${CHECK_SNAPPER:-0}" == 1 ]]; then
-    check "snapper config for GRAVE_ROOT" sudo snapper -c "${SNAPPER_CONFIG:-srv}" list
+    check "Snapper hourly timeline and cleanup for GRAVE_ROOT" python3 -I "$GRAVE_ROOT/scripts/btrfs-init.py" \
+      check-snapper --root "$GRAVE_ROOT" --config "${SNAPPER_CONFIG:-srv}"
   fi
   if [[ "${CHECK_IMMUTABLE_ROOT:-0}" == 1 ]]; then
     # On an image-based rootfs (SteamOS) an OS update replaces /usr. Everything
@@ -2703,7 +2704,7 @@ cmd_uninstall() { # grave uninstall [--purge] [--yes] [--dry-run]
     shift
   done
 
-  if (( ! UNINSTALL_DRY )) && grep -qx '# BEGIN gravedecay storage' /etc/fstab 2>/dev/null; then
+  if (( ! UNINSTALL_DRY )) && grep -Eq '^# (BEGIN gravedecay storage$|gravedecay Btrfs /)' /etc/fstab 2>/dev/null; then
     bad "Reverse managed storage before uninstalling (docs/STORAGE.md)"; return 1
   fi
   local grave_bin grave_dir grave_needs_root=1

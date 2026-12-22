@@ -237,7 +237,7 @@ def switch(volume, items, uuid, original, release):
 
 
 @contextmanager
-def offline():
+def offline(extra_writers=()):
     # Never stop the calling terminal, a running job, a collaborator or Docker.
     units = output("systemctl", "list-units", "--no-legend", "--plain", "--no-pager",
                    "--state=active,activating,deactivating", "gravedecay*", "t3code.service")
@@ -248,7 +248,7 @@ def offline():
             "gravedecay-t3@", "gravedecay-dashboard@", "gravedecay-term@")) and name.endswith(".service")}
     busy |= active & {"gravedecay-backup.service", "gravedecay-digest.service"}
     require(not busy, f"stop active writers first: {sorted(busy)}")
-    resume = sorted(active & writers)
+    resume = sorted(active & (writers | set(extra_writers)))
     try:
         if resume:
             subprocess.run(["systemctl", "stop", *resume], check=True)

@@ -4,12 +4,25 @@
 #
 #   ./raise.sh [--profile <profile>] [--root <dir>] [--user grave|current|<name>]
 #              [--storage <mounted-volume> [--tools-only]]
+#   ./raise.sh --storage-init   (standalone Btrfs maintenance after setup)
 #
 # Designed to be agent-supervised: it does the deterministic 90 %, prints
 # clearly what it skipped, and leaves distro oddities to you/your agent.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Standalone maintenance mode on an already installed host. Use the
+# administrator's trusted checkout, with no new unattended sudoers grant.
+if [[ "${1:-}" == --storage-init && $# == 1 ]]; then
+  [[ -z "${TMUX:-}" ]] || { echo "Use independent SSH outside tmux" >&2; exit 1; }
+  for interpreter in /usr/bin/python3 /usr/bin/python3.11 /usr/bin/python3.12; do
+    if "$interpreter" -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null; then
+      exec sudo "$interpreter" -I "$REPO_DIR/libexec/btrfs-init.py" init
+    fi
+  done
+  echo "Storage initialization requires system Python 3.8+" >&2
+  exit 1
+fi
 GRAVE_ROOT="/srv/dev"
 STORAGE_VOLUME=""
 STORAGE_TOOLS_ONLY=0
@@ -522,6 +535,7 @@ if [[ -n "$STORAGE_VOLUME" ]]; then
   sudo "$PYTHON_BIN" -I "$storage_helper" "${storage_args[@]}"
 fi
 install -m 644 "$storage_helper" "$GRAVE_ROOT/scripts/storage-layout.py"
+install -m 644 "$REPO_DIR/libexec/btrfs-init.py" "$GRAVE_ROOT/scripts/btrfs-init.py"
 if [[ ! -e "$HOME_DIR/Projects" ]]; then
   ln -s "$GRAVE_ROOT/repos" "$HOME_DIR/Projects"
   ok "~/Projects → $GRAVE_ROOT/repos"

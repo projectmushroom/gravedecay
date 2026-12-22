@@ -34,7 +34,7 @@ done
 
 [[ $EUID -eq 0 ]] && { echo "Run as your normal user (sudo is used internally)."; exit 1; }
 
-if (( ! DRY )) && grep -qx '# BEGIN gravedecay storage' /etc/fstab 2>/dev/null; then
+if (( ! DRY )) && grep -Eq '^# (BEGIN gravedecay storage$|gravedecay Btrfs /)' /etc/fstab 2>/dev/null; then
   echo "Reverse managed storage before uninstalling (docs/STORAGE.md)" >&2
   exit 1
 fi
