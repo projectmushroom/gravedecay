@@ -387,6 +387,22 @@ class IntakeTests(Remote):
 
 
 class WatchTests(Remote):
+    def test_playwright_completion_before_the_first_idle_poll_posts_both_turns(self):
+        # In the original incident, T3 kept the thread busy until a background job started and finished another run.
+        (self.root / "t3.show").write_text(json.dumps({
+            "thread": {"latestRunId": "R2", "status": "completed", "activeRunId": None},
+            "messages": [
+                {"role": "assistant", "runId": "R1", "text": "Building."},
+                {"role": "assistant", "runId": "R1", "text": "Waiting on Playwright."},
+                {"role": "assistant", "runId": "R2", "text": "Playwright passed. PR opened."}]}))
+        mid = self.fake.say(ORACLE, "Run the suite and open a PR", bot=True)
+        self.answered(mid)
+        self.until(lambda: any(line["outcome"] == "update" for line in self.audit()), "the PR result")
+        self.assertEqual([post["content"] for post in self.fake.posts()],
+                         ["Waiting on Playwright.", "Playwright passed. PR opened."])
+        self.assertTrue(all(post["message_reference"]["message_id"] == mid for post in self.fake.posts()))
+        self.assertEqual(len(self.t3_calls()), 1)
+
     def test_a_later_run_in_the_thread_is_relayed_once(self):
         mid = self.fake.say(ORACLE, "open a PR and say when CI is green", bot=True)
         self.answered(mid)
@@ -413,7 +429,11 @@ class WatchTests(Remote):
 
         with self.bot.lock:
             self.bot.state["open"]["T1"]["until"] = 0
-        self.until(lambda: not self.bot.state["open"], "the watch to end")
+        (self.root / "t3.show").write_text(json.dumps({"messages": [
+            {"role": "assistant", "runId": "R9", "text": "CI is green"},
+            {"role": "assistant", "runId": "R10", "text": "scheduled follow-up"}]}))
+        self.until(lambda: len(self.fake.posts()) == 3, "a wakeup after the old watch deadline")
+        self.assertEqual(self.fake.posts()[-1]["content"], "scheduled follow-up")
 
     def test_a_turn_cut_off_by_a_restart_is_answered_by_the_next_process(self):
         (self.root / "t3.show").write_text(json.dumps({"thread": {"status": "running", "activeRunId": "R1"}}))
@@ -448,6 +468,197 @@ class WatchTests(Remote):
         self.assertEqual(self.fake.posts()[-1]["content"], "The run failed: provider quota")
         self.assertIn("❌", self.fake.reactions(mid))
         self.mod.STOP.set()
+
+
+class DeliveryTests(unittest.TestCase):
+    """Drive the worker with a controlled T3 history and clock, without waiting for real timers."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.mod = load({"GRAVE_ROOT": tmp.name, "GRAVE_DISCORD_TEST": "1", "GRAVE_T3_BIN": "/usr/bin/true"})
+        self.mod.write(self.mod.CONFIG, json.dumps(config()))
+        self.mod.write(self.mod.TOKEN, TOKEN)
+        self.bot = self.mod.Bot()
+        self.bot.reload()
+        self.request = {"id": "123", "channel": CHANNEL, "user": PAL}
+        self.entry = self.bot.state["open"]["T"] = dict(request=self.request, seen=None, run="R1", started=100)
+        self.posts, self.messages = [], []
+        self.state = {"latestRunId": "R1", "status": "running", "activeRunId": "R1"}
+        self.bot.t3 = self.t3
+        self.bot.rest = self.rest
+        self.now = 100
+        clock = unittest.mock.patch.object(self.mod.time, "time", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def rest(self, method, path, body=None):
+        if method == "POST":
+            self.assertEqual(path, f"/channels/{CHANNEL}/messages")
+            self.posts.append(body)
+            return {"id": str(len(self.posts))}
+
+    def t3(self, verb, *args):
+        if verb == "list":
+            return [dict(self.state, threadId="T")]
+        self.assertEqual(verb, "show")
+        return {"thread": self.state, "messages": self.messages[-int(args[1]):]}
+
+    def poll(self):
+        self.bot.watch_due = 0
+        self.bot.watch()
+
+    def add(self, run, text, active=False):
+        self.messages.append({"role": "assistant", "runId": run, "text": text})
+        self.state.update(latestRunId=run, status="running" if active else "completed",
+                          activeRunId=run if active else None, itemCount=len(self.messages))
+
+    def contents(self):
+        return [post["content"] for post in self.posts]
+
+    def test_ack_and_every_final_even_when_another_run_is_active(self):
+        self.add("R1", "[Discord ack] Running tests, about 5 minutes.\nprivate detail", active=True)
+        self.poll()
+        self.poll()
+        self.assertEqual(self.contents(), ["Running tests, about 5 minutes."])
+        self.add("R1", "Tests started.")
+        self.add("R2", "internal progress")
+        self.add("R2", "Tests passed.")
+        self.add("R3", "Scheduled wakeup.")
+        self.add("R4", "intermediate", active=True)
+        self.poll()
+        self.poll()
+        self.assertEqual(self.contents()[1:], ["Tests started.", "Tests passed.", "Scheduled wakeup."])
+        self.add("R4", "PR merged.")
+        self.poll()
+        self.assertEqual(self.contents()[-1], "PR merged.")
+        self.assertTrue(all(p["message_reference"]["message_id"] == "123" for p in self.posts))
+
+    def test_quiet_timer_repeats_only_for_unfinished_work(self):
+        self.poll()
+        self.now += 1799
+        self.poll()
+        self.assertFalse(self.posts)
+        self.now += 1
+        self.poll()
+        self.assertIn("Still running", self.contents()[-1])
+        self.state["pendingRequestCount"] = 1
+        self.poll()
+        self.assertIn("waiting for an answer", self.contents()[-1])
+        self.now += 1800
+        self.poll()
+        self.poll()
+        self.assertEqual(len(self.posts), 3)
+        self.assertIn("Blocked", self.contents()[-1])
+        self.state["pendingRequestCount"] = 0
+        self.add("R1", "Done.")
+        self.poll()
+        self.now += 86400
+        self.poll()
+        self.assertEqual(self.contents()[-1], "Done.")
+        self.assertEqual(len(self.posts), 4)
+
+    def test_ack_keeps_unlisted_work_visible_until_the_wakeup(self):
+        self.add("R1", "[Discord ack] Waiting for a scheduled check in 45 minutes.")
+        self.poll()
+        self.now += 1800
+        self.poll()
+        self.assertEqual(len(self.posts), 2)
+        self.assertIn("Still running", self.contents()[-1])
+        self.add("R2", "Scheduled check passed.")
+        self.poll()
+        self.now += 1800
+        self.poll()
+        self.assertEqual(self.contents()[-1], "Scheduled check passed.")
+
+    def test_a_failed_wakeup_without_a_message_does_not_repeat_the_previous_answer(self):
+        self.add("R1", "Waiting for CI.")
+        self.poll()
+        self.state.update(status="failed", latestRunId="R2")
+        self.poll()
+        self.poll()
+        self.add("R3", "Checks passed.")
+        self.poll()
+        self.assertEqual(self.contents(), ["Waiting for CI.", "The run failed: no error text", "Checks passed."])
+
+    def test_idle_project_list_signals_background_jobs_and_ci(self):
+        self.add("R1", "Submitted.")
+        self.poll()
+        self.state["pendingBackgroundTasks"] = [{"kind": "command", "description": "private command"}]
+        self.poll()
+        self.assertIn("minutes", self.contents()[-1])
+        self.assertNotIn("private command", str(self.posts))
+        self.now += 1800
+        self.poll()
+        self.assertIn("background work", self.contents()[-1])
+        self.state.update(pendingBackgroundTasks=[], pullRequests=[{"watching": True}])
+        self.now += 1800
+        self.poll()
+        self.assertIn("PR checks", self.contents()[-1])
+        self.now += 1800
+        self.state["pullRequests"] = [{"watching": False}]
+        self.poll()
+        self.assertEqual(len(self.posts), 4)
+
+    def test_partial_delivery_resumes_before_next_turn_across_restart(self):
+        self.add("R1", "a" * self.mod.CHUNK + "tail")
+        def drop(method, path, body=None):
+            result = self.rest(method, path, body)
+            if method == "POST" and body["content"] == "tail":
+                raise self.mod.DiscordError("HTTP 503")
+            return result
+        self.bot.rest = drop
+        self.poll()
+        self.poll()
+        self.assertEqual(self.contents(), ["a" * self.mod.CHUNK, "tail", "tail"])
+        self.assertEqual(self.posts[1]["nonce"], self.posts[2]["nonce"])
+        self.assertTrue(self.posts[2]["enforce_nonce"])
+        self.assertNotIn("tail", self.mod.AUDIT.read_text())
+        self.assertTrue(any("unsent replies" in line for _, line in self.mod.check()))
+        self.bot = self.mod.Bot()
+        self.bot.reload()
+        self.bot.t3, self.bot.rest = self.t3, self.rest
+        self.poll()
+        self.assertEqual(len(self.posts), 3)
+        self.add("R2", "private progress", active=True)
+        self.poll()
+        self.assertEqual(self.contents()[-1], "[Delayed] tail")
+        self.add("R2", "Next answer.")
+        self.poll()
+        self.poll()
+        self.assertEqual(self.contents()[3:], ["[Delayed] tail", "Next answer."])
+        self.assertNotIn("tail", self.mod.STATE.read_text())
+        self.assertEqual(self.bot.state["messages"], {"1": "T", "4": "T", "5": "T"})
+
+    def test_retry_success_and_catch_up_beyond_one_page(self):
+        self.bot.rest = unittest.mock.Mock(side_effect=[self.mod.DiscordError("HTTP 502"), {"id": "ok"}, {}])
+        self.add("R1", "First.")
+        self.poll()
+        self.assertEqual(self.bot.rest.call_count, 3)  # two posts, then the reaction
+        self.assertNotIn("pending", self.entry)
+        self.bot.rest = self.rest
+        for n in range(2, 55):
+            self.add(f"R{n}", str(n))
+        self.poll()
+        self.poll()
+        self.assertEqual(self.contents(), [str(n) for n in range(2, 55)])
+
+    def test_more_than_twenty_idle_threads_share_one_list_and_respect_mode(self):
+        self.add("R1", "Done.")
+        self.poll()
+        rows = []
+        for n in range(30):
+            thread = str(n)
+            self.bot.state["open"][thread] = dict(self.entry)
+            rows.append(dict(self.state, threadId=thread))
+        self.bot.save()
+        self.assertEqual(len(json.loads(self.mod.STATE.read_text())["open"]), 31)
+        self.bot.t3 = unittest.mock.Mock(return_value=rows + [dict(self.state, threadId="T")])
+        self.poll()
+        self.bot.t3.assert_called_once_with("list", "--project", self.mod.project_path("app"))
+        self.mod.write(self.mod.CONFIG, json.dumps(config(mode="off")))
+        self.poll()
+        self.assertEqual(self.bot.t3.call_count, 1)
 
 
 class QuoteTests(Remote):
