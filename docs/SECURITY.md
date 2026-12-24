@@ -231,7 +231,10 @@ intake for diggers relies on. So:
 - An allowlisted Discord account is equal to the owner's Unix account. Its
   takeover, or control of an allowlisted bot, is enough; evicting a lost
   device from the tailnet does not close it. `grave discord mode off` does.
-- Discord sees and stores every prompt and reply.
+- Discord sees and stores every prompt and reply. Later turns in a relayed
+  thread continue to reach that channel without a time limit, including
+  turns started in T3. Use a fresh T3 thread for private work. The bot saves
+  unsent reply text in `config/discord/state.json` (0600) until delivery.
 - The bot token sits in `config/secrets/discord-token` (0600). Any agent that
   runs as the owner can read it. It cannot command the bot (requests are
   matched on the sender's ID, which Discord sets), but it can read the bot's

@@ -159,11 +159,24 @@ ignored without a word. A sender who is not on the allowlist gets ⛔ and
 nothing else. A refusal to another bot is also only ⛔, so two bots cannot
 trade refusals forever.
 
-An agent that stops to wait (for CI, for a background task) and continues
-later is still heard: for two hours after each answer, the final message of
-every later run in that thread is posted as another reply to the request. That
-includes a run you start by typing in the same thread in T3. A turn cut off by
-a restart of the remote is answered when the remote is back.
+Every later turn in the same thread replies to the originating Discord
+channel, including background completions, scheduled wakeups, PR and CI
+events, and turns you start in T3. There is no two-hour cutoff. Keep private
+work in a separate thread. A restart picks up from the last recorded run.
+
+When work will outlive the turn, the agent is asked to send a one-line
+`[Discord ack]` progress message with the job and its estimated duration.
+The bot posts that line without the prefix as soon as it sees it. If T3
+reports a background task or PR watch without that acknowledgement, the bot
+gives a rough 5–30 minute estimate. Reviews can take longer. While work
+remains unfinished, 30 minutes of silence triggers a one-line status with the
+reason. An idle thread gets no reminders.
+
+The bot retries a failed post once. If that fails too, it saves the unsent
+parts and posts them with a `[Delayed]` prefix at the start of the next
+observed turn in that thread, before new replies. Successful parts keep
+their Discord reply links. Delivery pauses when the remote is off, the
+sender loses access, or the channel no longer points at the same project.
 
 To point it at an earlier message, **reply** to that message and mention the
 bot in the reply: the replied-to text goes to the agent as context. Discord
@@ -188,11 +201,14 @@ thread with fresh context.
 
 - No stop, steer or tool approval from Discord. The `t3 thread` CLI has none.
   A thread runs in the T3 project's permission mode; Full access is T3's default.
-- Only the last assistant message of each run is posted, not the steps between.
-- After 45 minutes the bot posts the T3 link and stops typing; the answer still
-  arrives when the run ends, if that is within two hours.
-- Each poll of a running turn is one `t3 thread show` call. A watched thread
-  costs one call a minute, between turns only, for at most twenty threads.
+- Only the final assistant message and explicitly marked acknowledgement
+  go to Discord. Ordinary progress messages stay in T3.
+- After 45 minutes the bot stops typing and frees the queue. The watch
+  continues until the answer arrives and stays available for later turns.
+- The bot checks each watched project about once a minute with `t3 thread list`.
+  It reads changed conversations with `t3 thread show` and polls the foreground
+  turn every 3–30 seconds. Delivery depends on T3 exposing the run history
+  and pending work. A timer alone may be invisible until it wakes the agent.
 
 ## The trade
 
@@ -218,8 +234,8 @@ config parses and has no unknown keys; the config, token, state and audit
 files are yours and private; `off` means nothing is connected; `auto` or `ask`
 means a token is stored and the gateway is connected; each channel's project
 answers `t3 thread list`; and the remote is not on in multi-user mode.
-It warns about failed command registration and overrides missing from the
-local catalog. The selftest uses the selected channel’s model and options.
+It warns about unsent replies, failed command registration and overrides
+missing from the local catalog. The selftest uses the selected channel’s model and options.
 
 `grave discord selftest [repo]` runs one real T3 turn through the same code
 path (it must answer "pong") and, when a token is stored, checks it against
@@ -233,7 +249,7 @@ Discord and that the bot can see each channel. It leaves one T3 thread titled
 | --- | --- |
 | `config/discord/discord.json` (0600) | The config above |
 | `config/secrets/discord-token` (0600) | The bot token; read at connect, never in a unit or child environment |
-| `config/discord/state.json` | Bot message to T3 thread map, turn counts, the threads still watched |
+| `config/discord/state.json` (0600) | Reply links, turn counts, watched threads, last post times and unsent reply text until delivered |
 | `config/discord/audit.jsonl` | One line per request, decision and relayed update: time, user, channel, message, thread, outcome. Never the text |
 | `config/discord/.status` | The loop's heartbeat, read by doctor |
 | `config/discord/.lock` | Serializes dashboard, CLI and bot changes to channel settings |
