@@ -55,7 +55,10 @@ jobs:
           MAMBA_ROOT_PREFIX: ${{ runner.temp }}/mamba
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o micromamba https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64
+          # The standalone release binary was replaced upstream. Use the original conda-forge build.
+          curl -fsSL --retry 3 -o micromamba.tar.bz2 https://conda.anaconda.org/conda-forge/osx-64/micromamba-2.10.0-0.tar.bz2
+          echo '17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838  micromamba.tar.bz2' | shasum -a 256 -c -
+          tar -xjf micromamba.tar.bz2 -O bin/micromamba > micromamba
           echo '8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172  micromamba' | shasum -a 256 -c -
           chmod +x micromamba
           ./micromamba create --no-rc --yes -p "$RUNNER_TEMP/ttyd-env" --file "$GITHUB_WORKSPACE/clients/apple/scripts/ttyd-osx-64.lock"
