@@ -1036,6 +1036,8 @@ class Bot:
                 if reaction and not entry.get("pending"):
                     self.react(entry["request"], reaction)
                 continue
+            if entry.get("awaiting") == rid:
+                entry.pop("awaiting")   # the turn that sent the ack also gave the final answer
             text = failure(shown) if failed else texts[-1] if texts else "The run finished without a reply."
             outcome = "failed" if failed else "answered" if first else "update"
             self.relay(thread, entry, rid, text, outcome, reaction)
