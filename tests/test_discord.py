@@ -571,6 +571,15 @@ class DeliveryTests(unittest.TestCase):
         self.poll()
         self.assertEqual(self.contents()[-1], "Scheduled check passed.")
 
+    def test_ack_stops_when_the_same_turn_gives_the_final_answer(self):
+        self.add("R1", "[Discord ack] Running tests, about 5 minutes.", active=True)
+        self.poll()
+        self.add("R1", "Tests passed.")
+        self.poll()
+        self.now += 86400
+        self.poll()
+        self.assertEqual(self.contents(), ["Running tests, about 5 minutes.", "Tests passed."])
+
     def test_a_failed_wakeup_without_a_message_does_not_repeat_the_previous_answer(self):
         self.add("R1", "Waiting for CI.")
         self.poll()
